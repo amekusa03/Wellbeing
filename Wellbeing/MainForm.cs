@@ -36,6 +36,8 @@ namespace Wellbeing
         private Label _usageValue = null!;
         private Label _usageCaption = null!;
         private Label _streakValue = null!;
+        private Label _goalValue = null!;
+        private Label _goalCaption = null!;
         private Label _statusLabel = null!;
         private Label _breakButtonLabel = null!;
         private Label _goalText = null!;
@@ -51,6 +53,10 @@ namespace Wellbeing
         private Button _prevWeekButton = null!;
         private Button _nextWeekButton = null!;
         private Button _thisWeekButton = null!;
+
+        // Issue #2: Daily screen time limit
+        private CheckBox _dailyLimitToggle = null!;
+        private ComboBox _dailyLimitSelector = null!;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct LastInputInfo
@@ -131,7 +137,13 @@ namespace Wellbeing
 
         private Control BuildSidebar()
         {
-            var sidebar = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(25, 45, 38), Padding = new Padding(24, 30, 20, 20) };
+            var sidebar = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.FromArgb(25, 45, 38),
+                Padding = new Padding(24, 30, 20, 20),
+                AutoScroll = true
+            };
             var brand = MakeLabel("wellbeing", 21, Color.White, true);
             brand.Location = new Point(24, 28);
             brand.AutoSize = true;
@@ -171,8 +183,60 @@ namespace Wellbeing
             };
             sidebar.Controls.Add(_trackingToggle);
 
+            var limitTitle = MakeLabel("1日の上限", 10, Color.FromArgb(150, 178, 165), true);
+            limitTitle.Location = new Point(25, 232);
+            limitTitle.AutoSize = true;
+            sidebar.Controls.Add(limitTitle);
+
+            _dailyLimitToggle = new CheckBox
+            {
+                Text = "上限を有効にする",
+                Checked = _data.DailyLimitEnabled,
+                Location = new Point(25, 260),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(224, 236, 230),
+                BackColor = Color.Transparent,
+                Font = new Font("Yu Gothic UI", 9.5F)
+            };
+            _dailyLimitToggle.CheckedChanged += (_, _) =>
+            {
+                if (_isInitializing) return;
+                _data.DailyLimitEnabled = _dailyLimitToggle.Checked;
+                _dailyLimitSelector.Enabled = _data.DailyLimitEnabled;
+                SaveData();
+                RefreshDashboard();
+            };
+            sidebar.Controls.Add(_dailyLimitToggle);
+
+            _dailyLimitSelector = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = new Font("Yu Gothic UI", 9.5F),
+                Location = new Point(25, 290),
+                Width = 186,
+                BackColor = Color.FromArgb(39, 62, 53),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Enabled = _data.DailyLimitEnabled
+            };
+            for (var minutes = 60; minutes <= 12 * 60; minutes += 30)
+            {
+                var h = minutes / 60;
+                var m = minutes % 60;
+                _dailyLimitSelector.Items.Add(m == 0 ? $"{h} 時間" : $"{h} 時間 {m} 分");
+            }
+            _dailyLimitSelector.SelectedIndex = Math.Clamp((_data.DailyLimitMinutes - 60) / 30, 0, _dailyLimitSelector.Items.Count - 1);
+            _dailyLimitSelector.SelectedIndexChanged += (_, _) =>
+            {
+                if (_isInitializing || _dailyLimitSelector.SelectedIndex < 0) return;
+                _data.DailyLimitMinutes = 60 + _dailyLimitSelector.SelectedIndex * 30;
+                SaveData();
+                RefreshDashboard();
+            };
+            sidebar.Controls.Add(_dailyLimitSelector);
+
             var reminderTitle = MakeLabel("休憩リマインダー", 10, Color.FromArgb(150, 178, 165), true);
-            reminderTitle.Location = new Point(25, 240);
+            reminderTitle.Location = new Point(25, 342);
             reminderTitle.AutoSize = true;
             sidebar.Controls.Add(reminderTitle);
 
@@ -180,7 +244,7 @@ namespace Wellbeing
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = new Font("Yu Gothic UI", 10),
-                Location = new Point(25, 270),
+                Location = new Point(25, 372),
                 Width = 186,
                 BackColor = Color.FromArgb(39, 62, 53),
                 ForeColor = Color.White,
@@ -199,12 +263,12 @@ namespace Wellbeing
             sidebar.Controls.Add(_intervalSelector);
 
             var historyTitle = MakeLabel("履歴データの管理", 10, Color.FromArgb(150, 178, 165), true);
-            historyTitle.Location = new Point(25, 330);
+            historyTitle.Location = new Point(25, 428);
             historyTitle.AutoSize = true;
             sidebar.Controls.Add(historyTitle);
 
             var retentionCaption = MakeLabel("自動保持期間", 8.5F, Color.FromArgb(188, 206, 197));
-            retentionCaption.Location = new Point(25, 358);
+            retentionCaption.Location = new Point(25, 456);
             retentionCaption.AutoSize = true;
             sidebar.Controls.Add(retentionCaption);
 
@@ -212,7 +276,7 @@ namespace Wellbeing
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = new Font("Yu Gothic UI", 9.5F),
-                Location = new Point(25, 380),
+                Location = new Point(25, 478),
                 Width = 186,
                 BackColor = Color.FromArgb(39, 62, 53),
                 ForeColor = Color.White,
@@ -245,7 +309,7 @@ namespace Wellbeing
             var clearHistoryButton = new Button
             {
                 Text = "履歴をすべてクリア",
-                Location = new Point(25, 422),
+                Location = new Point(25, 520),
                 Size = new Size(186, 34),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(47, 68, 60),
@@ -258,7 +322,7 @@ namespace Wellbeing
             sidebar.Controls.Add(clearHistoryButton);
 
             var privacy = MakeLabel("利用時間はこのPC内に保存されます。\nアプリ起動中の操作を計測します。", 9, Color.FromArgb(171, 190, 181));
-            privacy.Location = new Point(25, 480);
+            privacy.Location = new Point(25, 574);
             privacy.Size = new Size(190, 52);
             sidebar.Controls.Add(privacy);
             return sidebar;
@@ -292,8 +356,8 @@ namespace Wellbeing
             for (var i = 0; i < 3; i++) cards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.333F));
             cards.Controls.Add(BuildStatCard("今日のPC利用時間", "アプリ起動中に計測中", out _usageValue, out _usageCaption), 0, 0);
             cards.Controls.Add(BuildStatCard("連続利用", "こまめな休憩を意識", out _streakValue, out _), 1, 0);
-            var activeCard = BuildStatCard("今日の目標", "目安: 8時間以内", out var goalValue, out _, marginRight: 0);
-            goalValue.Text = "8 時間";
+            var activeCard = BuildStatCard("1日の上限", "目安: 8時間以内", out _goalValue, out _goalCaption, marginRight: 0);
+            _goalValue.Text = "8 時間";
             _goalProgress = new ProgressBar { Location = new Point(20, 108), Size = new Size(190, 8), Maximum = 100, Style = ProgressBarStyle.Continuous, ForeColor = AccentColor };
             activeCard.Controls.Add(_goalProgress);
             cards.Controls.Add(activeCard, 2, 0);
@@ -461,7 +525,9 @@ namespace Wellbeing
                 if (_data.ScreenTimeTrackingEnabled)
                 {
                     _data.DailySeconds.TryGetValue(today, out var seconds);
-                    _data.DailySeconds[today] = seconds + elapsed;
+                    seconds += elapsed;
+                    _data.DailySeconds[today] = seconds;
+                    CheckDailyLimitReached(today, seconds);
                 }
 
                 _activeStreakSeconds += elapsed;
@@ -555,8 +621,35 @@ namespace Wellbeing
             if (confirm != DialogResult.Yes) return;
 
             _data.DailySeconds.Clear();
+            _data.LastLimitNotifiedDate = null;
             SaveData();
             RefreshDashboard();
+        }
+
+        private void CheckDailyLimitReached(string today, long secondsToday)
+        {
+            if (!_data.DailyLimitEnabled) return;
+
+            var limitSeconds = _data.DailyLimitMinutes * 60L;
+            if (secondsToday < limitSeconds || _data.LastLimitNotifiedDate == today)
+            {
+                return;
+            }
+
+            _data.LastLimitNotifiedDate = today;
+            SaveData();
+            NotifyDailyLimitReached();
+        }
+
+        private void NotifyDailyLimitReached()
+        {
+            var limitText = FormatDuration(TimeSpan.FromMinutes(_data.DailyLimitMinutes));
+            MessageBox.Show(
+                this,
+                $"今日のスクリーンタイムが設定した上限（{limitText}）に達しました。\nそろそろPCから離れて目を休めましょう。",
+                "1日のスクリーンタイム上限に達しました",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
         }
 
         private void PruneOldHistory()
@@ -591,7 +684,32 @@ namespace Wellbeing
 
             _streakValue.Text = FormatDuration(TimeSpan.FromSeconds(_activeStreakSeconds));
             _goalText.Text = $"今日の利用時間: {FormatDuration(TimeSpan.FromSeconds(secondsToday))}";
-            _goalProgress.Value = Math.Clamp((int)(secondsToday * 100 / (8 * 60 * 60)), 0, 100);
+
+            if (_data.DailyLimitEnabled)
+            {
+                var limitSeconds = _data.DailyLimitMinutes * 60L;
+                _goalValue.Text = FormatDuration(TimeSpan.FromMinutes(_data.DailyLimitMinutes));
+                _goalProgress.Value = Math.Clamp((int)(secondsToday * 100 / Math.Max(1, limitSeconds)), 0, 100);
+                _goalProgress.Visible = true;
+                if (secondsToday >= limitSeconds)
+                {
+                    _goalCaption.Text = "本日の上限に到達しました";
+                    _goalCaption.ForeColor = WarningColor;
+                }
+                else
+                {
+                    _goalCaption.Text = $"残り {FormatDuration(TimeSpan.FromSeconds(limitSeconds - secondsToday))}";
+                    _goalCaption.ForeColor = MutedColor;
+                }
+            }
+            else
+            {
+                _goalValue.Text = "OFF";
+                _goalCaption.Text = "上限設定は無効です";
+                _goalCaption.ForeColor = MutedColor;
+                _goalProgress.Value = 0;
+                _goalProgress.Visible = false;
+            }
 
             // Weekly chart & summary
             var currentWeekStart = GetWeekStartMonday(DateTime.Today);
@@ -615,7 +733,7 @@ namespace Wellbeing
 
             var avgSeconds = daysCounted > 0 ? weekTotalSeconds / daysCounted : 0;
             _weekAverageLabel.Text = $"1日平均: {FormatDuration(TimeSpan.FromSeconds(avgSeconds))}（合計: {FormatDuration(TimeSpan.FromSeconds(weekTotalSeconds))}）";
-            _weeklyChart.SetData(_selectedWeekStart, _data.DailySeconds);
+            _weeklyChart.SetData(_selectedWeekStart, _data.DailySeconds, _data.DailyLimitEnabled, _data.DailyLimitMinutes);
 
             if (_breakEndsAt.HasValue)
             {
@@ -683,6 +801,7 @@ namespace Wellbeing
                     _data.BreakIntervalMinutes = 50;
                 if (_data.HistoryRetentionDays is not (30 or 90 or 180 or 365))
                     _data.HistoryRetentionDays = 90;
+                _data.DailyLimitMinutes = Math.Clamp(_data.DailyLimitMinutes, 60, 12 * 60);
                 PruneOldHistory();
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
@@ -722,6 +841,9 @@ namespace Wellbeing
             public int BreakIntervalMinutes { get; set; } = 50;
             public bool ScreenTimeTrackingEnabled { get; set; } = true;
             public int HistoryRetentionDays { get; set; } = 90;
+            public bool DailyLimitEnabled { get; set; } = true;
+            public int DailyLimitMinutes { get; set; } = 480;
+            public string? LastLimitNotifiedDate { get; set; }
         }
     }
 }

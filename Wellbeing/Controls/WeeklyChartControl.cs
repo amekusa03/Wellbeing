@@ -9,10 +9,14 @@ namespace Wellbeing.Controls
         private static readonly Color GridColor = Color.FromArgb(232, 237, 234);
         private static readonly Color BarDefaultColor = Color.FromArgb(148, 188, 169);
         private static readonly Color BarTodayColor = Color.FromArgb(54, 133, 103);
+        private static readonly Color BarOverLimitColor = Color.FromArgb(209, 102, 78);
+        private static readonly Color LimitLineColor = Color.FromArgb(209, 102, 78);
 
         private readonly RectangleF[] _barHitRects = new RectangleF[7];
         private readonly long[] _daySeconds = new long[7];
         private readonly DateTime[] _dates = new DateTime[7];
+        private bool _dailyLimitEnabled;
+        private int _dailyLimitMinutes = 480;
         private int _hoveredIndex = -1;
 
         public WeeklyChartControl()
@@ -24,8 +28,15 @@ namespace Wellbeing.Controls
             MinimumSize = new Size(320, 170);
         }
 
-        public void SetData(DateTime weekStartMonday, IReadOnlyDictionary<string, long> dailySeconds)
+        public void SetData(
+            DateTime weekStartMonday,
+            IReadOnlyDictionary<string, long> dailySeconds,
+            bool dailyLimitEnabled = false,
+            int dailyLimitMinutes = 480)
         {
+            _dailyLimitEnabled = dailyLimitEnabled;
+            _dailyLimitMinutes = Math.Max(60, dailyLimitMinutes);
+
             for (var i = 0; i < 7; i++)
             {
                 var date = weekStartMonday.Date.AddDays(i);
@@ -88,6 +99,11 @@ namespace Wellbeing.Controls
             {
                 if (sec > maxSeconds) maxSeconds = sec;
             }
+            if (_dailyLimitEnabled)
+            {
+                var limitSec = _dailyLimitMinutes * 60L;
+                if (limitSec > maxSeconds) maxSeconds = limitSec;
+            }
 
             var maxHours = Math.Max(2, (int)Math.Ceiling(maxSeconds / 3600.0));
             if (maxHours % 2 != 0) maxHours++;
@@ -113,6 +129,7 @@ namespace Wellbeing.Controls
             var slotWidth = chartRect.Width / 7f;
             var barWidth = Math.Clamp(slotWidth * 0.46f, 16f, 44f);
             var today = DateTime.Today;
+            var limitSeconds = _dailyLimitMinutes * 60L;
 
             for (var i = 0; i < 7; i++)
             {
@@ -127,7 +144,8 @@ namespace Wellbeing.Controls
                 _barHitRects[i] = new RectangleF(slotLeft, chartRect.Top, slotWidth, chartRect.Height + bottomPad);
 
                 var isToday = _dates[i].Date == today;
-                var baseColor = isToday ? BarTodayColor : BarDefaultColor;
+                var isOverLimit = _dailyLimitEnabled && seconds >= limitSeconds && seconds > 0;
+                var baseColor = isOverLimit ? BarOverLimitColor : isToday ? BarTodayColor : BarDefaultColor;
                 if (_hoveredIndex == i)
                 {
                     baseColor = ControlPaint.Dark(baseColor, 0.08f);
@@ -166,6 +184,23 @@ namespace Wellbeing.Controls
                     using var textBrush = new SolidBrush(InkColor);
                     g.DrawString(valueText, boldSmallFont, textBrush, textX, textY);
                 }
+            }
+
+            if (_dailyLimitEnabled)
+            {
+                var limitRatio = Math.Clamp((float)(limitSeconds / scaleSeconds), 0f, 1f);
+                var limitY = chartRect.Bottom - chartRect.Height * limitRatio;
+                using var limitPen = new Pen(LimitLineColor, 1.5f) { DashStyle = DashStyle.Dash };
+                g.DrawLine(limitPen, chartRect.Left, limitY, chartRect.Right, limitY);
+
+                var limitLabel = $"上限 {FormatCompactDuration(limitSeconds)}";
+                var limitSize = g.MeasureString(limitLabel, boldSmallFont);
+                var badgeX = chartRect.Right - limitSize.Width - 6f;
+                var badgeY = Math.Max(2f, limitY - limitSize.Height - 2f);
+                using var badgeBg = new SolidBrush(Color.FromArgb(230, 255, 255, 255));
+                using var limitBrush = new SolidBrush(LimitLineColor);
+                g.FillRectangle(badgeBg, badgeX - 2f, badgeY, limitSize.Width + 4f, limitSize.Height);
+                g.DrawString(limitLabel, boldSmallFont, limitBrush, badgeX, badgeY);
             }
         }
 

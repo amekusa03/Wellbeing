@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -50,9 +51,23 @@ namespace Wellbeing
         private long _secondsSinceSave;
         private DateTime? _breakEndsAt;
         private DateTime? _eyesightBreakEndsAt;
+        private bool _movementPromptOpen;
+        private bool _eyesightPromptOpen;
         private bool _saveErrorShown;
         private bool _isInitializing = true;
         private bool _isSyncingSchedule;
+
+        // Issue #6: Sound notifications, non-blocking toasts, and system tray residency
+        private CheckBox _soundToggle = null!;
+        private ReminderToastForm? _activeToast;
+        private ReminderToastForm? _eyesightCountdownToast;
+        private NotifyIcon _trayIcon = null!;
+        private ToolStripMenuItem _trayMovementItem = null!;
+        private ToolStripMenuItem _trayEyesightItem = null!;
+        private ToolStripMenuItem _trayGrayscaleItem = null!;
+        private Icon? _appIcon;
+        private bool _allowExit;
+        private bool _trayHintShown;
 
         private Label _dateLabel = null!;
         private Label _usageValue = null!;
@@ -111,10 +126,15 @@ namespace Wellbeing
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetLastInputInfo(ref LastInputInfo info);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DestroyIcon(IntPtr handle);
+
         public MainForm()
         {
             InitializeComponent();
             LoadData();
+            InitializeTrayIcon();
             BuildDashboard();
             _isInitializing = false;
             _lastSample = DateTime.Now;
@@ -122,14 +142,120 @@ namespace Wellbeing
             _nextEyesightReminderAtSeconds = _data.EyesightIntervalMinutes * 60L;
             _timer.Tick += OnTimerTick;
             _timer.Start();
-            FormClosed += (_, _) =>
-            {
-                _timer.Stop();
-                _grayscale.Dispose();
-                SaveData();
-            };
+            FormClosing += OnMainFormClosing;
+            FormClosed += OnMainFormClosed;
             EvaluateGrayscaleState();
             RefreshDashboard();
+        }
+
+        private void InitializeTrayIcon()
+        {
+            _appIcon = CreateAppIcon();
+            Icon = _appIcon;
+
+            var menu = new ContextMenuStrip();
+            var openItem = new ToolStripMenuItem("ダッシュボードを開く", null, (_, _) => RestoreFromTray());
+            _trayMovementItem = new ToolStripMenuItem("運動休憩を始める", null, (_, _) => ToggleBreak());
+            _trayEyesightItem = new ToolStripMenuItem("目の休憩を始める", null, (_, _) => ToggleEyesightBreak());
+            _trayGrayscaleItem = new ToolStripMenuItem("グレースケールを一時解除", null, (_, _) => DismissGrayscale())
+            {
+                Visible = false
+            };
+            var exitItem = new ToolStripMenuItem("終了", null, (_, _) => ExitApplication());
+
+            menu.Items.Add(openItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(_trayMovementItem);
+            menu.Items.Add(_trayEyesightItem);
+            menu.Items.Add(_trayGrayscaleItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(exitItem);
+
+            _trayIcon = new NotifyIcon
+            {
+                Icon = _appIcon,
+                Text = "Wellbeing - デジタルウェルビーイング",
+                ContextMenuStrip = menu,
+                Visible = true
+            };
+            _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
+        }
+
+        private static Icon CreateAppIcon()
+        {
+            using var bitmap = new Bitmap(32, 32);
+            using (var g = Graphics.FromImage(bitmap))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+                using var bgBrush = new SolidBrush(AccentColor);
+                g.FillEllipse(bgBrush, 2, 2, 28, 28);
+                using var font = new Font("Yu Gothic UI", 13F, FontStyle.Bold);
+                using var textBrush = new SolidBrush(Color.White);
+                var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                g.DrawString("W", font, textBrush, new RectangleF(0, 1, 32, 30), sf);
+            }
+
+            var hIcon = bitmap.GetHicon();
+            try
+            {
+                return (Icon)Icon.FromHandle(hIcon).Clone();
+            }
+            finally
+            {
+                DestroyIcon(hIcon);
+            }
+        }
+
+        private void RestoreFromTray()
+        {
+            Show();
+            if (WindowState == FormWindowState.Minimized)
+            {
+                WindowState = FormWindowState.Normal;
+            }
+            Activate();
+            RefreshDashboard();
+        }
+
+        private void ExitApplication()
+        {
+            _allowExit = true;
+            Close();
+        }
+
+        private void OnMainFormClosing(object? sender, FormClosingEventArgs e)
+        {
+            if (!_allowExit && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                Hide();
+                if (!_trayHintShown)
+                {
+                    _trayHintShown = true;
+                    _trayIcon.ShowBalloonTip(
+                        3000,
+                        "Wellbeing はバックグラウンドで実行中です",
+                        "タスクトレイアイコンからいつでもダッシュボードを開いたり終了したりできます。",
+                        ToolTipIcon.Info);
+                }
+                return;
+            }
+
+            SaveData();
+        }
+
+        private void OnMainFormClosed(object? sender, FormClosedEventArgs e)
+        {
+            _timer.Stop();
+            _timer.Dispose();
+            _activeToast?.Close();
+            _eyesightCountdownToast?.Close();
+            _grayscale.Dispose();
+            SaveData();
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _appIcon?.Dispose();
         }
 
         private void BuildDashboard()
@@ -506,13 +632,36 @@ namespace Wellbeing
             };
             sidebar.Controls.Add(_eyesightDurationSelector);
 
+            var notificationTitle = MakeLabel("通知とサウンド", 10, Color.FromArgb(150, 178, 165), true);
+            notificationTitle.Location = new Point(25, 668);
+            notificationTitle.AutoSize = true;
+            sidebar.Controls.Add(notificationTitle);
+
+            _soundToggle = new CheckBox
+            {
+                Text = "休憩の開始・終了時に通知音",
+                Checked = _data.SoundEnabled,
+                Location = new Point(25, 696),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(224, 236, 230),
+                BackColor = Color.Transparent,
+                Font = new Font("Yu Gothic UI", 9F)
+            };
+            _soundToggle.CheckedChanged += (_, _) =>
+            {
+                if (_isInitializing) return;
+                _data.SoundEnabled = _soundToggle.Checked;
+                SaveData();
+            };
+            sidebar.Controls.Add(_soundToggle);
+
             var historyTitle = MakeLabel("履歴データの管理", 10, Color.FromArgb(150, 178, 165), true);
-            historyTitle.Location = new Point(25, 668);
+            historyTitle.Location = new Point(25, 738);
             historyTitle.AutoSize = true;
             sidebar.Controls.Add(historyTitle);
 
             var retentionCaption = MakeLabel("自動保持期間", 8.5F, Color.FromArgb(188, 206, 197));
-            retentionCaption.Location = new Point(25, 696);
+            retentionCaption.Location = new Point(25, 766);
             retentionCaption.AutoSize = true;
             sidebar.Controls.Add(retentionCaption);
 
@@ -520,7 +669,7 @@ namespace Wellbeing
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = new Font("Yu Gothic UI", 9.5F),
-                Location = new Point(25, 718),
+                Location = new Point(25, 788),
                 Width = 186,
                 BackColor = Color.FromArgb(39, 62, 53),
                 ForeColor = Color.White,
@@ -553,7 +702,7 @@ namespace Wellbeing
             var clearHistoryButton = new Button
             {
                 Text = "履歴をすべてクリア",
-                Location = new Point(25, 760),
+                Location = new Point(25, 830),
                 Size = new Size(186, 34),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(47, 68, 60),
@@ -565,9 +714,9 @@ namespace Wellbeing
             clearHistoryButton.Click += (_, _) => ConfirmAndClearHistory();
             sidebar.Controls.Add(clearHistoryButton);
 
-            var privacy = MakeLabel("利用時間はこのPC内に保存されます。\nアプリ起動中の操作を計測します。", 9, Color.FromArgb(171, 190, 181));
-            privacy.Location = new Point(25, 810);
-            privacy.Size = new Size(190, 52);
+            var privacy = MakeLabel("利用時間はこのPC内に保存されます。\nウィンドウを閉じてもトレイで計測を継続します。", 8.5F, Color.FromArgb(171, 190, 181));
+            privacy.Location = new Point(25, 878);
+            privacy.Size = new Size(192, 60);
             sidebar.Controls.Add(privacy);
             return sidebar;
         }
@@ -800,18 +949,26 @@ namespace Wellbeing
                 SaveData();
             }
 
-            if (_eyesightBreakEndsAt.HasValue && now >= _eyesightBreakEndsAt.Value)
+            if (_eyesightBreakEndsAt.HasValue)
             {
-                FinishEyesightBreak(notifyCompletion: true);
+                var remaining = _eyesightBreakEndsAt.Value - now;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    FinishEyesightBreak(notifyCompletion: true);
+                }
+                else
+                {
+                    _eyesightCountdownToast?.UpdateContent(
+                        "目の休憩中",
+                        $"遠くを見て目を休めましょう。あと {Math.Ceiling(remaining.TotalSeconds):0} 秒");
+                }
             }
 
             if (_breakEndsAt.HasValue)
             {
                 if (now >= _breakEndsAt.Value)
                 {
-                    _breakEndsAt = null;
-                    _activeStreakSeconds = 0;
-                    _nextReminderAtSeconds = _data.BreakIntervalMinutes * 60L;
+                    FinishBreak(notifyCompletion: true);
                 }
             }
             else if (GetIdleMilliseconds() <= 120_000)
@@ -830,28 +987,18 @@ namespace Wellbeing
                     _eyesightStreakSeconds += elapsed;
                 }
 
-                if (_data.MovementReminderEnabled && _activeStreakSeconds >= _nextReminderAtSeconds)
+                if (_data.MovementReminderEnabled
+                    && !_movementPromptOpen
+                    && _activeStreakSeconds >= _nextReminderAtSeconds)
                 {
                     PromptMovementBreak();
                 }
                 else if (_data.EyesightReminderEnabled
+                    && !_eyesightPromptOpen
                     && !_eyesightBreakEndsAt.HasValue
                     && _eyesightStreakSeconds >= _nextEyesightReminderAtSeconds)
                 {
-                    var result = MessageBox.Show(
-                        this,
-                        $"画面から目を離して、遠くを {_data.EyesightBreakSeconds} 秒ほど眺めて目を休めましょう。\n今すぐ目の休憩を始めますか？",
-                        "目の休憩の時間です",
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Information);
-                    if (result == DialogResult.Yes)
-                    {
-                        StartEyesightBreak();
-                    }
-                    else
-                    {
-                        _nextEyesightReminderAtSeconds = _eyesightStreakSeconds + 5 * 60;
-                    }
+                    PromptEyesightBreak();
                 }
             }
             else
@@ -883,15 +1030,12 @@ namespace Wellbeing
         {
             if (_breakEndsAt.HasValue)
             {
-                _breakEndsAt = null;
-                _activeStreakSeconds = 0;
-                _nextReminderAtSeconds = _data.BreakIntervalMinutes * 60L;
+                FinishBreak(notifyCompletion: false);
             }
             else
             {
                 StartBreak();
             }
-            RefreshDashboard();
         }
 
         private void StartBreak()
@@ -899,7 +1043,27 @@ namespace Wellbeing
             _breakEndsAt = DateTime.Now.AddMinutes(_data.BreakDurationMinutes);
             _activeStreakSeconds = 0;
             _nextReminderAtSeconds = _data.BreakIntervalMinutes * 60L;
+            SoundNotifier.PlayBreakStart(_data.SoundEnabled);
             RefreshDashboard();
+        }
+
+        private void FinishBreak(bool notifyCompletion)
+        {
+            _breakEndsAt = null;
+            _activeStreakSeconds = 0;
+            _nextReminderAtSeconds = _data.BreakIntervalMinutes * 60L;
+            RefreshDashboard();
+
+            if (notifyCompletion)
+            {
+                SoundNotifier.PlayBreakEnd(_data.SoundEnabled);
+                ShowToast(
+                    "休憩が終了しました",
+                    "リフレッシュできましたか？無理のないペースで作業を再開しましょう。",
+                    AccentColor,
+                    Array.Empty<ToastAction>(),
+                    autoCloseSeconds: 8);
+            }
         }
 
         private void ApplyMovementSchedule(int intervalMinutes, int durationMinutes)
@@ -937,69 +1101,105 @@ namespace Wellbeing
 
         private void PromptMovementBreak()
         {
-            using var dialog = new Form
-            {
-                Text = "運動・休憩の時間です",
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                StartPosition = FormStartPosition.CenterParent,
-                MinimizeBox = false,
-                MaximizeBox = false,
-                ClientSize = new Size(380, 148),
-                BackColor = Color.White,
-                Font = new Font("Yu Gothic UI", 9.5F)
-            };
+            _movementPromptOpen = true;
+            SoundNotifier.PlayBreakStart(_data.SoundEnabled);
 
-            var message = MakeLabel(
+            var toast = ShowToast(
+                "運動・休憩の時間です",
                 $"少し画面から離れて、{_data.BreakDurationMinutes}分ほど体を動かして休憩しませんか？",
-                10F,
-                InkColor);
-            message.Location = new Point(20, 22);
-            message.Size = new Size(340, 48);
-            dialog.Controls.Add(message);
+                AccentColor,
+                new[]
+                {
+                    new ToastAction("休憩する", true, () =>
+                    {
+                        _movementPromptOpen = false;
+                        StartBreak();
+                    }),
+                    new ToastAction("後で通知 (5分)", false, () =>
+                    {
+                        _movementPromptOpen = false;
+                        _nextReminderAtSeconds = _activeStreakSeconds + 5 * 60L;
+                        RefreshDashboard();
+                    }),
+                    new ToastAction("スキップ", false, () =>
+                    {
+                        _movementPromptOpen = false;
+                        _nextReminderAtSeconds = _activeStreakSeconds + _data.BreakIntervalMinutes * 60L;
+                        RefreshDashboard();
+                    })
+                },
+                autoCloseSeconds: 30);
 
-            var choice = "snooze";
-
-            var startBtn = new Button
+            toast.FormClosed += (_, _) =>
             {
-                Text = "休憩する",
-                Location = new Point(20, 92),
-                Size = new Size(100, 34),
-                FlatStyle = FlatStyle.Flat,
-                BackColor = AccentColor,
-                ForeColor = Color.White,
-                Font = new Font("Yu Gothic UI", 9.5F, FontStyle.Bold),
-                Cursor = Cursors.Hand
+                if (_movementPromptOpen)
+                {
+                    _movementPromptOpen = false;
+                    _nextReminderAtSeconds = _activeStreakSeconds + 5 * 60L;
+                    RefreshDashboard();
+                }
             };
-            startBtn.FlatAppearance.BorderSize = 0;
-            startBtn.Click += (_, _) => { choice = "start"; dialog.Close(); };
+        }
 
-            var snoozeBtn = MakeSecondaryButton("後で通知 (5分)", 122, 34);
-            snoozeBtn.Location = new Point(128, 92);
-            snoozeBtn.Click += (_, _) => { choice = "snooze"; dialog.Close(); };
+        private void PromptEyesightBreak()
+        {
+            _eyesightPromptOpen = true;
+            SoundNotifier.PlayBreakStart(_data.SoundEnabled);
 
-            var skipBtn = MakeSecondaryButton("スキップ", 98, 34);
-            skipBtn.Location = new Point(258, 92);
-            skipBtn.Click += (_, _) => { choice = "skip"; dialog.Close(); };
+            var seconds = _data.EyesightBreakSeconds;
+            var toast = ShowToast(
+                "目の休憩の時間です",
+                $"画面から目を離して、遠くを {seconds} 秒ほど眺めて目を休めましょう。",
+                EyeAccentColor,
+                new[]
+                {
+                    new ToastAction($"{seconds}秒休憩する", true, () =>
+                    {
+                        _eyesightPromptOpen = false;
+                        StartEyesightBreak();
+                    }),
+                    new ToastAction("後で通知 (5分)", false, () =>
+                    {
+                        _eyesightPromptOpen = false;
+                        _nextEyesightReminderAtSeconds = _eyesightStreakSeconds + 5 * 60L;
+                        RefreshDashboard();
+                    }),
+                    new ToastAction("スキップ", false, () =>
+                    {
+                        _eyesightPromptOpen = false;
+                        _nextEyesightReminderAtSeconds = _eyesightStreakSeconds + _data.EyesightIntervalMinutes * 60L;
+                        RefreshDashboard();
+                    })
+                },
+                autoCloseSeconds: 25);
 
-            dialog.Controls.Add(startBtn);
-            dialog.Controls.Add(snoozeBtn);
-            dialog.Controls.Add(skipBtn);
-            dialog.ShowDialog(this);
-
-            if (choice == "start")
+            toast.FormClosed += (_, _) =>
             {
-                StartBreak();
-            }
-            else if (choice == "skip")
+                if (_eyesightPromptOpen)
+                {
+                    _eyesightPromptOpen = false;
+                    _nextEyesightReminderAtSeconds = _eyesightStreakSeconds + 5 * 60L;
+                    RefreshDashboard();
+                }
+            };
+        }
+
+        private ReminderToastForm ShowToast(
+            string title,
+            string message,
+            Color accentColor,
+            IReadOnlyList<ToastAction> actions,
+            int autoCloseSeconds)
+        {
+            if (_activeToast is not null && !_activeToast.IsDisposed)
             {
-                _nextReminderAtSeconds = _activeStreakSeconds + _data.BreakIntervalMinutes * 60L;
-                RefreshDashboard();
+                _activeToast.Close();
             }
-            else
-            {
-                _nextReminderAtSeconds = _activeStreakSeconds + 5 * 60L;
-                RefreshDashboard();
-            }
+
+            var toast = new ReminderToastForm(title, message, accentColor, actions, autoCloseSeconds);
+            _activeToast = toast;
+            toast.Show();
+            return toast;
         }
 
         private void ToggleEyesightBreak()
@@ -1016,9 +1216,28 @@ namespace Wellbeing
 
         private void StartEyesightBreak()
         {
-            _eyesightBreakEndsAt = DateTime.Now.AddSeconds(_data.EyesightBreakSeconds);
+            var seconds = _data.EyesightBreakSeconds;
+            _eyesightBreakEndsAt = DateTime.Now.AddSeconds(seconds);
             _eyesightStreakSeconds = 0;
             _nextEyesightReminderAtSeconds = _data.EyesightIntervalMinutes * 60L;
+            SoundNotifier.PlayBreakStart(_data.SoundEnabled);
+
+            if (_activeToast is not null && !_activeToast.IsDisposed)
+            {
+                _activeToast.Close();
+            }
+            if (_eyesightCountdownToast is not null && !_eyesightCountdownToast.IsDisposed)
+            {
+                _eyesightCountdownToast.Close();
+            }
+
+            _eyesightCountdownToast = new ReminderToastForm(
+                "目の休憩中",
+                $"遠くを見て目を休めましょう。あと {seconds} 秒",
+                EyeAccentColor,
+                new[] { new ToastAction("終了する", false, () => FinishEyesightBreak(notifyCompletion: false)) },
+                autoCloseSeconds: seconds + 5);
+            _eyesightCountdownToast.Show();
             RefreshDashboard();
         }
 
@@ -1027,16 +1246,24 @@ namespace Wellbeing
             _eyesightBreakEndsAt = null;
             _eyesightStreakSeconds = 0;
             _nextEyesightReminderAtSeconds = _data.EyesightIntervalMinutes * 60L;
+
+            if (_eyesightCountdownToast is not null && !_eyesightCountdownToast.IsDisposed)
+            {
+                _eyesightCountdownToast.Close();
+                _eyesightCountdownToast = null;
+            }
+
             RefreshDashboard();
 
             if (notifyCompletion)
             {
-                MessageBox.Show(
-                    this,
-                    "目の休憩が完了しました。作業に戻ることができます。",
+                SoundNotifier.PlayBreakEnd(_data.SoundEnabled);
+                ShowToast(
                     "目の休憩が完了しました",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Information);
+                    "作業に戻ることができます。",
+                    EyeAccentColor,
+                    Array.Empty<ToastAction>(),
+                    autoCloseSeconds: 6);
             }
         }
 
@@ -1101,16 +1328,21 @@ namespace Wellbeing
 
         private void NotifyDailyLimitReached()
         {
+            SoundNotifier.PlayLimitReached(_data.SoundEnabled);
             var limitText = FormatDuration(TimeSpan.FromMinutes(_data.DailyLimitMinutes));
             var body = _data.GrayscaleOnLimitEnabled
-                ? $"今日のスクリーンタイムが設定した上限（{limitText}）に達しました。\n画面をグレースケール表示に切り替えます。"
-                : $"今日のスクリーンタイムが設定した上限（{limitText}）に達しました。\nそろそろPCから離れて目を休めましょう。";
-            MessageBox.Show(
-                this,
-                body,
+                ? $"今日のスクリーンタイムが上限（{limitText}）に達しました。画面をグレースケールに切り替えます。"
+                : $"今日のスクリーンタイムが上限（{limitText}）に達しました。そろそろPCから離れて目を休めましょう。";
+            ShowToast(
                 "1日のスクリーンタイム上限に達しました",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
+                body,
+                WarningColor,
+                new[]
+                {
+                    new ToastAction("ダッシュボードを開く", true, RestoreFromTray),
+                    new ToastAction("閉じる", false, () => { })
+                },
+                autoCloseSeconds: 20);
         }
 
         private void EvaluateGrayscaleState()
@@ -1259,17 +1491,20 @@ namespace Wellbeing
                 var remaining = _breakEndsAt.Value - DateTime.Now;
                 _statusLabel.Text = $"休憩中です。あと {Math.Max(0, (int)remaining.TotalMinutes):D2}:{Math.Max(0, remaining.Seconds):D2}";
                 _breakButtonLabel.Text = "休憩を終了する";
+                _trayMovementItem.Text = "運動休憩を終了する";
             }
             else if (!_data.MovementReminderEnabled)
             {
                 _statusLabel.Text = "運動リマインダーはOFFです。必要なときに手動で休憩できます。";
                 _breakButtonLabel.Text = $"{_data.BreakDurationMinutes}分休憩を始める";
+                _trayMovementItem.Text = $"{_data.BreakDurationMinutes}分の運動休憩を始める";
             }
             else
             {
                 var minsLeft = Math.Max(0, (int)Math.Ceiling((_nextReminderAtSeconds - _activeStreakSeconds) / 60.0));
                 _statusLabel.Text = $"{_data.BreakIntervalMinutes}分ごとに{_data.BreakDurationMinutes}分休憩（次のお知らせまで約 {minsLeft} 分）";
                 _breakButtonLabel.Text = $"{_data.BreakDurationMinutes}分休憩を始める";
+                _trayMovementItem.Text = $"{_data.BreakDurationMinutes}分の運動休憩を始める";
             }
 
             if (_eyesightBreakEndsAt.HasValue)
@@ -1277,18 +1512,25 @@ namespace Wellbeing
                 var remSeconds = Math.Max(0, (int)Math.Ceiling((_eyesightBreakEndsAt.Value - DateTime.Now).TotalSeconds));
                 _eyesightStatusLabel.Text = $"目の休憩中です。遠くを見て目を休めましょう（あと {remSeconds} 秒）";
                 _eyesightButtonLabel.Text = "目の休憩を終了する";
+                _trayEyesightItem.Text = "目の休憩を終了する";
             }
             else if (!_data.EyesightReminderEnabled)
             {
                 _eyesightStatusLabel.Text = "目の休憩リマインダーはOFFです。サイドバーから有効にできます。";
                 _eyesightButtonLabel.Text = $"{_data.EyesightBreakSeconds}秒の目の休憩を始める";
+                _trayEyesightItem.Text = $"{_data.EyesightBreakSeconds}秒の目の休憩を始める";
             }
             else
             {
                 var minsLeft = Math.Max(0, (int)Math.Ceiling((_nextEyesightReminderAtSeconds - _eyesightStreakSeconds) / 60.0));
                 _eyesightStatusLabel.Text = $"{_data.EyesightIntervalMinutes}分ごとに{_data.EyesightBreakSeconds}秒休憩（次のお知らせまで約 {minsLeft} 分）";
                 _eyesightButtonLabel.Text = $"{_data.EyesightBreakSeconds}秒の目の休憩を始める";
+                _trayEyesightItem.Text = $"{_data.EyesightBreakSeconds}秒の目の休憩を始める";
             }
+
+            _trayGrayscaleItem.Visible = _grayscale.IsActive;
+            var trayText = $"Wellbeing - 今日: {FormatDuration(TimeSpan.FromSeconds(secondsToday))}";
+            _trayIcon.Text = trayText.Length <= 63 ? trayText : trayText[..63];
         }
 
         private static string FormatDuration(TimeSpan duration)
@@ -1397,6 +1639,7 @@ namespace Wellbeing
             public bool EyesightReminderEnabled { get; set; } = false;
             public int EyesightIntervalMinutes { get; set; } = 20;
             public int EyesightBreakSeconds { get; set; } = 20;
+            public bool SoundEnabled { get; set; } = true;
         }
     }
 }

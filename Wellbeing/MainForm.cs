@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Wellbeing.Controls;
+using Wellbeing.Services;
 
 namespace Wellbeing
 {
@@ -16,6 +17,7 @@ namespace Wellbeing
         private static readonly Color WarningColor = Color.FromArgb(209, 102, 78);
 
         private readonly System.Windows.Forms.Timer _timer = new() { Interval = 1000 };
+        private readonly GrayscaleController _grayscale = new();
         private readonly string _dataPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Wellbeing",
@@ -58,6 +60,15 @@ namespace Wellbeing
         private CheckBox _dailyLimitToggle = null!;
         private ComboBox _dailyLimitSelector = null!;
 
+        // Issue #3: Grayscale on daily limit
+        private CheckBox _grayscaleToggle = null!;
+        private Button _grayscaleTestButton = null!;
+        private Panel _grayscaleBanner = null!;
+        private Label _grayscaleBannerLabel = null!;
+        private Button _grayscaleDismissButton = null!;
+        private bool _grayscaleTestActive;
+        private string? _grayscaleSuppressedDate;
+
         [StructLayout(LayoutKind.Sequential)]
         private struct LastInputInfo
         {
@@ -82,8 +93,10 @@ namespace Wellbeing
             FormClosed += (_, _) =>
             {
                 _timer.Stop();
+                _grayscale.Dispose();
                 SaveData();
             };
+            EvaluateGrayscaleState();
             RefreshDashboard();
         }
 
@@ -119,19 +132,21 @@ namespace Wellbeing
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 1,
-                RowCount = 4,
+                RowCount = 5,
                 BackColor = CanvasColor,
                 Margin = Padding.Empty
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 86));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 156));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 294));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 210));
             layout.Controls.Add(BuildHeader(), 0, 0);
-            layout.Controls.Add(BuildStats(), 0, 1);
-            layout.Controls.Add(BuildWeeklyHistoryCard(), 0, 2);
-            layout.Controls.Add(BuildDetails(), 0, 3);
+            layout.Controls.Add(BuildGrayscaleBanner(), 0, 1);
+            layout.Controls.Add(BuildStats(), 0, 2);
+            layout.Controls.Add(BuildWeeklyHistoryCard(), 0, 3);
+            layout.Controls.Add(BuildDetails(), 0, 4);
             content.Controls.Add(layout);
         }
 
@@ -203,6 +218,8 @@ namespace Wellbeing
                 if (_isInitializing) return;
                 _data.DailyLimitEnabled = _dailyLimitToggle.Checked;
                 _dailyLimitSelector.Enabled = _data.DailyLimitEnabled;
+                _grayscaleToggle.Enabled = _data.DailyLimitEnabled;
+                EvaluateGrayscaleState();
                 SaveData();
                 RefreshDashboard();
             };
@@ -230,13 +247,50 @@ namespace Wellbeing
             {
                 if (_isInitializing || _dailyLimitSelector.SelectedIndex < 0) return;
                 _data.DailyLimitMinutes = 60 + _dailyLimitSelector.SelectedIndex * 30;
+                EvaluateGrayscaleState();
                 SaveData();
                 RefreshDashboard();
             };
             sidebar.Controls.Add(_dailyLimitSelector);
 
+            _grayscaleToggle = new CheckBox
+            {
+                Text = "到達時に画面をグレースケール化",
+                Checked = _data.GrayscaleOnLimitEnabled,
+                Enabled = _data.DailyLimitEnabled,
+                Location = new Point(25, 326),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(224, 236, 230),
+                BackColor = Color.Transparent,
+                Font = new Font("Yu Gothic UI", 9F)
+            };
+            _grayscaleToggle.CheckedChanged += (_, _) =>
+            {
+                if (_isInitializing) return;
+                _data.GrayscaleOnLimitEnabled = _grayscaleToggle.Checked;
+                EvaluateGrayscaleState();
+                SaveData();
+                RefreshDashboard();
+            };
+            sidebar.Controls.Add(_grayscaleToggle);
+
+            _grayscaleTestButton = new Button
+            {
+                Text = "グレースケールをテスト",
+                Location = new Point(25, 354),
+                Size = new Size(186, 32),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(39, 62, 53),
+                ForeColor = Color.White,
+                Font = new Font("Yu Gothic UI", 9F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            _grayscaleTestButton.FlatAppearance.BorderSize = 0;
+            _grayscaleTestButton.Click += (_, _) => ToggleGrayscaleTest();
+            sidebar.Controls.Add(_grayscaleTestButton);
+
             var reminderTitle = MakeLabel("休憩リマインダー", 10, Color.FromArgb(150, 178, 165), true);
-            reminderTitle.Location = new Point(25, 342);
+            reminderTitle.Location = new Point(25, 404);
             reminderTitle.AutoSize = true;
             sidebar.Controls.Add(reminderTitle);
 
@@ -244,7 +298,7 @@ namespace Wellbeing
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = new Font("Yu Gothic UI", 10),
-                Location = new Point(25, 372),
+                Location = new Point(25, 434),
                 Width = 186,
                 BackColor = Color.FromArgb(39, 62, 53),
                 ForeColor = Color.White,
@@ -263,12 +317,12 @@ namespace Wellbeing
             sidebar.Controls.Add(_intervalSelector);
 
             var historyTitle = MakeLabel("履歴データの管理", 10, Color.FromArgb(150, 178, 165), true);
-            historyTitle.Location = new Point(25, 428);
+            historyTitle.Location = new Point(25, 490);
             historyTitle.AutoSize = true;
             sidebar.Controls.Add(historyTitle);
 
             var retentionCaption = MakeLabel("自動保持期間", 8.5F, Color.FromArgb(188, 206, 197));
-            retentionCaption.Location = new Point(25, 456);
+            retentionCaption.Location = new Point(25, 518);
             retentionCaption.AutoSize = true;
             sidebar.Controls.Add(retentionCaption);
 
@@ -276,7 +330,7 @@ namespace Wellbeing
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = new Font("Yu Gothic UI", 9.5F),
-                Location = new Point(25, 478),
+                Location = new Point(25, 540),
                 Width = 186,
                 BackColor = Color.FromArgb(39, 62, 53),
                 ForeColor = Color.White,
@@ -309,7 +363,7 @@ namespace Wellbeing
             var clearHistoryButton = new Button
             {
                 Text = "履歴をすべてクリア",
-                Location = new Point(25, 520),
+                Location = new Point(25, 582),
                 Size = new Size(186, 34),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(47, 68, 60),
@@ -322,7 +376,7 @@ namespace Wellbeing
             sidebar.Controls.Add(clearHistoryButton);
 
             var privacy = MakeLabel("利用時間はこのPC内に保存されます。\nアプリ起動中の操作を計測します。", 9, Color.FromArgb(171, 190, 181));
-            privacy.Location = new Point(25, 574);
+            privacy.Location = new Point(25, 634);
             privacy.Size = new Size(190, 52);
             sidebar.Controls.Add(privacy);
             return sidebar;
@@ -348,6 +402,31 @@ namespace Wellbeing
             greeting.Padding = new Padding(0, 0, 4, 16);
             panel.Controls.Add(greeting);
             return panel;
+        }
+
+        private Control BuildGrayscaleBanner()
+        {
+            _grayscaleBanner = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 46,
+                BackColor = Color.FromArgb(250, 236, 232),
+                Margin = new Padding(0, 0, 0, 12),
+                Visible = false
+            };
+
+            _grayscaleBannerLabel = MakeLabel("スクリーンタイム上限に達したため、画面をグレースケール表示にしています。", 9.5F, WarningColor, true);
+            _grayscaleBannerLabel.Location = new Point(16, 13);
+            _grayscaleBannerLabel.AutoSize = true;
+            _grayscaleBanner.Controls.Add(_grayscaleBannerLabel);
+
+            _grayscaleDismissButton = MakeSecondaryButton("今日は一時解除", 124, 30);
+            _grayscaleDismissButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _grayscaleDismissButton.Location = new Point(_grayscaleBanner.Width - 140, 8);
+            _grayscaleDismissButton.Click += (_, _) => DismissGrayscale();
+            _grayscaleBanner.Controls.Add(_grayscaleDismissButton);
+
+            return _grayscaleBanner;
         }
 
         private Control BuildStats()
@@ -503,11 +582,13 @@ namespace Wellbeing
             {
                 var wasCurrentWeek = _selectedWeekStart == GetWeekStartMonday(DateTime.Today.AddDays(-1));
                 _currentDateKey = today;
+                _grayscaleSuppressedDate = null;
                 if (wasCurrentWeek)
                 {
                     _selectedWeekStart = GetWeekStartMonday(DateTime.Today);
                 }
                 PruneOldHistory();
+                EvaluateGrayscaleState();
                 SaveData();
             }
 
@@ -622,6 +703,8 @@ namespace Wellbeing
 
             _data.DailySeconds.Clear();
             _data.LastLimitNotifiedDate = null;
+            _grayscaleSuppressedDate = null;
+            EvaluateGrayscaleState();
             SaveData();
             RefreshDashboard();
         }
@@ -631,7 +714,14 @@ namespace Wellbeing
             if (!_data.DailyLimitEnabled) return;
 
             var limitSeconds = _data.DailyLimitMinutes * 60L;
-            if (secondsToday < limitSeconds || _data.LastLimitNotifiedDate == today)
+            if (secondsToday < limitSeconds)
+            {
+                return;
+            }
+
+            EvaluateGrayscaleState();
+
+            if (_data.LastLimitNotifiedDate == today)
             {
                 return;
             }
@@ -644,12 +734,64 @@ namespace Wellbeing
         private void NotifyDailyLimitReached()
         {
             var limitText = FormatDuration(TimeSpan.FromMinutes(_data.DailyLimitMinutes));
+            var body = _data.GrayscaleOnLimitEnabled
+                ? $"今日のスクリーンタイムが設定した上限（{limitText}）に達しました。\n画面をグレースケール表示に切り替えます。"
+                : $"今日のスクリーンタイムが設定した上限（{limitText}）に達しました。\nそろそろPCから離れて目を休めましょう。";
             MessageBox.Show(
                 this,
-                $"今日のスクリーンタイムが設定した上限（{limitText}）に達しました。\nそろそろPCから離れて目を休めましょう。",
+                body,
                 "1日のスクリーンタイム上限に達しました",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
+        }
+
+        private void EvaluateGrayscaleState()
+        {
+            var today = TodayKey();
+            _data.DailySeconds.TryGetValue(today, out var secondsToday);
+            var limitReached = _data.DailyLimitEnabled && secondsToday >= _data.DailyLimitMinutes * 60L;
+            var suppressedToday = _grayscaleSuppressedDate == today;
+
+            var shouldEnable = _grayscaleTestActive
+                || (_data.GrayscaleOnLimitEnabled && limitReached && !suppressedToday);
+
+            if (shouldEnable)
+            {
+                if (!_grayscale.IsActive)
+                {
+                    _grayscale.Enable();
+                }
+            }
+            else if (_grayscale.IsActive)
+            {
+                _grayscale.Disable();
+            }
+        }
+
+        private void ToggleGrayscaleTest()
+        {
+            _grayscaleTestActive = !_grayscaleTestActive;
+            EvaluateGrayscaleState();
+            if (_grayscaleTestActive && !_grayscale.IsActive && !string.IsNullOrEmpty(_grayscale.LastError))
+            {
+                _grayscaleTestActive = false;
+                MessageBox.Show(this, _grayscale.LastError, "グレースケールの適用エラー", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            RefreshDashboard();
+        }
+
+        private void DismissGrayscale()
+        {
+            if (_grayscaleTestActive)
+            {
+                _grayscaleTestActive = false;
+            }
+            else
+            {
+                _grayscaleSuppressedDate = TodayKey();
+            }
+            EvaluateGrayscaleState();
+            RefreshDashboard();
         }
 
         private void PruneOldHistory()
@@ -684,6 +826,16 @@ namespace Wellbeing
 
             _streakValue.Text = FormatDuration(TimeSpan.FromSeconds(_activeStreakSeconds));
             _goalText.Text = $"今日の利用時間: {FormatDuration(TimeSpan.FromSeconds(secondsToday))}";
+
+            _grayscaleBanner.Visible = _grayscale.IsActive;
+            if (_grayscale.IsActive)
+            {
+                _grayscaleBannerLabel.Text = _grayscaleTestActive
+                    ? "グレースケールのテスト表示が有効です。"
+                    : "スクリーンタイム上限に達したため、画面をグレースケール表示にしています。";
+                _grayscaleDismissButton.Text = _grayscaleTestActive ? "テストを終了" : "今日は一時解除";
+            }
+            _grayscaleTestButton.Text = _grayscaleTestActive ? "テストを解除" : "グレースケールをテスト";
 
             if (_data.DailyLimitEnabled)
             {
@@ -844,6 +996,7 @@ namespace Wellbeing
             public bool DailyLimitEnabled { get; set; } = true;
             public int DailyLimitMinutes { get; set; } = 480;
             public string? LastLimitNotifiedDate { get; set; }
+            public bool GrayscaleOnLimitEnabled { get; set; } = false;
         }
     }
 }

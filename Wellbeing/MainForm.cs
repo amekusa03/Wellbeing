@@ -1,7 +1,8 @@
-﻿using System.ComponentModel;
-using System.Drawing;
+using System.ComponentModel;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Wellbeing.Controls;
 
 namespace Wellbeing
 {
@@ -11,19 +12,29 @@ namespace Wellbeing
         private static readonly Color InkColor = Color.FromArgb(35, 48, 44);
         private static readonly Color MutedColor = Color.FromArgb(115, 128, 122);
         private static readonly Color AccentColor = Color.FromArgb(54, 133, 103);
+        private static readonly Color SubtleButtonColor = Color.FromArgb(236, 241, 238);
+        private static readonly Color WarningColor = Color.FromArgb(209, 102, 78);
+
         private readonly System.Windows.Forms.Timer _timer = new() { Interval = 1000 };
         private readonly string _dataPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Wellbeing",
             "activity.json");
+
         private ActivityData _data = new();
         private DateTime _lastSample;
+        private string _currentDateKey = TodayKey();
+        private DateTime _selectedWeekStart = GetWeekStartMonday(DateTime.Today);
         private long _activeStreakSeconds;
         private long _nextReminderAtSeconds;
         private long _secondsSinceSave;
         private DateTime? _breakEndsAt;
         private bool _saveErrorShown;
+        private bool _isInitializing = true;
+
+        private Label _dateLabel = null!;
         private Label _usageValue = null!;
+        private Label _usageCaption = null!;
         private Label _streakValue = null!;
         private Label _statusLabel = null!;
         private Label _breakButtonLabel = null!;
@@ -31,9 +42,15 @@ namespace Wellbeing
         private ProgressBar _goalProgress = null!;
         private ComboBox _intervalSelector = null!;
 
-        // Tray icon members (placeholder)
-        private NotifyIcon? _trayIcon;
-        private ToolStripMenuItem? _trayMovementItem;
+        // Issue #1: Screen time tracking toggle, weekly chart, and history management
+        private CheckBox _trackingToggle = null!;
+        private ComboBox _retentionSelector = null!;
+        private WeeklyChartControl _weeklyChart = null!;
+        private Label _weekRangeLabel = null!;
+        private Label _weekAverageLabel = null!;
+        private Button _prevWeekButton = null!;
+        private Button _nextWeekButton = null!;
+        private Button _thisWeekButton = null!;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct LastInputInfo
@@ -50,8 +67,8 @@ namespace Wellbeing
         {
             InitializeComponent();
             LoadData();
-            InitializeTrayIcon();
             BuildDashboard();
+            _isInitializing = false;
             _lastSample = DateTime.Now;
             _nextReminderAtSeconds = _data.BreakIntervalMinutes * 60L;
             _timer.Tick += OnTimerTick;
@@ -64,17 +81,12 @@ namespace Wellbeing
             RefreshDashboard();
         }
 
-        private void InitializeTrayIcon()
-        {
-            // Stub: initializes tray icon members
-        }
-
         private void BuildDashboard()
         {
             Text = "Wellbeing - デジタルウェルビーイング";
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(920, 660);
-            ClientSize = new Size(1120, 760);
+            MinimumSize = new Size(960, 680);
+            ClientSize = new Size(1140, 820);
             BackColor = CanvasColor;
             Font = new Font("Yu Gothic UI", 10F);
 
@@ -90,7 +102,7 @@ namespace Wellbeing
             shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             var sidebar = BuildSidebar();
-            var content = new Panel { Dock = DockStyle.Fill, Padding = new Padding(34, 26, 34, 28), AutoScroll = true };
+            var content = new Panel { Dock = DockStyle.Fill, Padding = new Padding(34, 24, 34, 26), AutoScroll = true };
             shell.Controls.Add(sidebar, 0, 0);
             shell.Controls.Add(content, 1, 0);
             Controls.Add(shell);
@@ -101,45 +113,66 @@ namespace Wellbeing
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 1,
-                RowCount = 3,
+                RowCount = 4,
                 BackColor = CanvasColor,
                 Margin = Padding.Empty
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 96));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 168));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 260));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 86));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 156));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 294));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 210));
             layout.Controls.Add(BuildHeader(), 0, 0);
             layout.Controls.Add(BuildStats(), 0, 1);
-            layout.Controls.Add(BuildDetails(), 0, 2);
+            layout.Controls.Add(BuildWeeklyHistoryCard(), 0, 2);
+            layout.Controls.Add(BuildDetails(), 0, 3);
             content.Controls.Add(layout);
         }
 
         private Control BuildSidebar()
         {
-            var sidebar = new Panel { Dock = DockStyle.Left, Width = 244, BackColor = Color.FromArgb(25, 45, 38), Padding = new Padding(24, 30, 20, 20) };
+            var sidebar = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(25, 45, 38), Padding = new Padding(24, 30, 20, 20) };
             var brand = MakeLabel("wellbeing", 21, Color.White, true);
-            brand.Location = new Point(24, 30);
+            brand.Location = new Point(24, 28);
             brand.AutoSize = true;
             sidebar.Controls.Add(brand);
 
             var subtitle = MakeLabel("毎日の心地よいデジタル習慣", 9, Color.FromArgb(188, 206, 197));
-            subtitle.Location = new Point(25, 68);
+            subtitle.Location = new Point(25, 66);
             subtitle.AutoSize = true;
             sidebar.Controls.Add(subtitle);
 
             var menuTitle = MakeLabel("今日の記録", 10, Color.FromArgb(150, 178, 165), true);
-            menuTitle.Location = new Point(25, 138);
+            menuTitle.Location = new Point(25, 122);
             menuTitle.AutoSize = true;
             sidebar.Controls.Add(menuTitle);
 
             var tracker = MakeLabel("●  スクリーンタイム", 11, Color.White, true);
-            tracker.Location = new Point(25, 174);
+            tracker.Location = new Point(25, 154);
             tracker.AutoSize = true;
             sidebar.Controls.Add(tracker);
 
+            _trackingToggle = new CheckBox
+            {
+                Text = "スクリーンタイムを記録する",
+                Checked = _data.ScreenTimeTrackingEnabled,
+                Location = new Point(25, 188),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(224, 236, 230),
+                BackColor = Color.Transparent,
+                Font = new Font("Yu Gothic UI", 9.5F)
+            };
+            _trackingToggle.CheckedChanged += (_, _) =>
+            {
+                if (_isInitializing) return;
+                _data.ScreenTimeTrackingEnabled = _trackingToggle.Checked;
+                SaveData();
+                RefreshDashboard();
+            };
+            sidebar.Controls.Add(_trackingToggle);
+
             var reminderTitle = MakeLabel("休憩リマインダー", 10, Color.FromArgb(150, 178, 165), true);
-            reminderTitle.Location = new Point(25, 246);
+            reminderTitle.Location = new Point(25, 240);
             reminderTitle.AutoSize = true;
             sidebar.Controls.Add(reminderTitle);
 
@@ -147,8 +180,8 @@ namespace Wellbeing
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = new Font("Yu Gothic UI", 10),
-                Location = new Point(25, 276),
-                Width = 170,
+                Location = new Point(25, 270),
+                Width = 186,
                 BackColor = Color.FromArgb(39, 62, 53),
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat
@@ -157,6 +190,7 @@ namespace Wellbeing
             _intervalSelector.SelectedIndex = _data.BreakIntervalMinutes == 25 ? 0 : _data.BreakIntervalMinutes == 60 ? 2 : 1;
             _intervalSelector.SelectedIndexChanged += (_, _) =>
             {
+                if (_isInitializing) return;
                 _data.BreakIntervalMinutes = _intervalSelector.SelectedIndex switch { 0 => 25, 2 => 60, _ => 50 };
                 _nextReminderAtSeconds = _activeStreakSeconds + _data.BreakIntervalMinutes * 60L;
                 SaveData();
@@ -164,8 +198,67 @@ namespace Wellbeing
             };
             sidebar.Controls.Add(_intervalSelector);
 
+            var historyTitle = MakeLabel("履歴データの管理", 10, Color.FromArgb(150, 178, 165), true);
+            historyTitle.Location = new Point(25, 330);
+            historyTitle.AutoSize = true;
+            sidebar.Controls.Add(historyTitle);
+
+            var retentionCaption = MakeLabel("自動保持期間", 8.5F, Color.FromArgb(188, 206, 197));
+            retentionCaption.Location = new Point(25, 358);
+            retentionCaption.AutoSize = true;
+            sidebar.Controls.Add(retentionCaption);
+
+            _retentionSelector = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = new Font("Yu Gothic UI", 9.5F),
+                Location = new Point(25, 380),
+                Width = 186,
+                BackColor = Color.FromArgb(39, 62, 53),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat
+            };
+            _retentionSelector.Items.AddRange(new object[] { "30 日間", "90 日間", "180 日間", "365 日間" });
+            _retentionSelector.SelectedIndex = _data.HistoryRetentionDays switch
+            {
+                30 => 0,
+                180 => 2,
+                365 => 3,
+                _ => 1
+            };
+            _retentionSelector.SelectedIndexChanged += (_, _) =>
+            {
+                if (_isInitializing) return;
+                _data.HistoryRetentionDays = _retentionSelector.SelectedIndex switch
+                {
+                    0 => 30,
+                    2 => 180,
+                    3 => 365,
+                    _ => 90
+                };
+                PruneOldHistory();
+                SaveData();
+                RefreshDashboard();
+            };
+            sidebar.Controls.Add(_retentionSelector);
+
+            var clearHistoryButton = new Button
+            {
+                Text = "履歴をすべてクリア",
+                Location = new Point(25, 422),
+                Size = new Size(186, 34),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(47, 68, 60),
+                ForeColor = Color.FromArgb(245, 210, 202),
+                Font = new Font("Yu Gothic UI", 9F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            clearHistoryButton.FlatAppearance.BorderSize = 0;
+            clearHistoryButton.Click += (_, _) => ConfirmAndClearHistory();
+            sidebar.Controls.Add(clearHistoryButton);
+
             var privacy = MakeLabel("利用時間はこのPC内に保存されます。\nアプリ起動中の操作を計測します。", 9, Color.FromArgb(171, 190, 181));
-            privacy.Location = new Point(25, 340);
+            privacy.Location = new Point(25, 480);
             privacy.Size = new Size(190, 52);
             sidebar.Controls.Add(privacy);
             return sidebar;
@@ -173,90 +266,149 @@ namespace Wellbeing
 
         private Control BuildHeader()
         {
-            var panel = new Panel { Dock = DockStyle.Fill, BackColor = CanvasColor };
+            var panel = new Panel { Dock = DockStyle.Fill, Size = new Size(800, 86), BackColor = CanvasColor };
             var title = MakeLabel("今日のウェルビーイング", 22, InkColor, true);
-            title.Location = new Point(0, 8);
+            title.Location = new Point(0, 4);
             title.AutoSize = true;
             panel.Controls.Add(title);
 
-            var date = MakeLabel(DateTime.Now.ToString("yyyy年M月d日 (ddd)"), 10, MutedColor);
-            date.Location = new Point(2, 48);
-            date.AutoSize = true;
-            panel.Controls.Add(date);
+            _dateLabel = MakeLabel(DateTime.Now.ToString("yyyy年M月d日 (ddd)"), 10, MutedColor);
+            _dateLabel.Location = new Point(2, 46);
+            _dateLabel.AutoSize = true;
+            panel.Controls.Add(_dateLabel);
 
             var greeting = MakeLabel("自分のペースで、心地よい一日を。", 10, MutedColor);
+            greeting.Dock = DockStyle.Right;
+            greeting.TextAlign = ContentAlignment.MiddleRight;
             greeting.AutoSize = true;
-            greeting.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            greeting.Location = new Point(620, 25);
+            greeting.Padding = new Padding(0, 0, 4, 16);
             panel.Controls.Add(greeting);
             return panel;
         }
 
         private Control BuildStats()
         {
-            var cards = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = CanvasColor, Padding = new Padding(0, 4, 0, 4) };
+            var cards = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = CanvasColor, Padding = new Padding(0, 0, 0, 10) };
             for (var i = 0; i < 3; i++) cards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.333F));
-            cards.Controls.Add(BuildStatCard("今日のPC利用時間", "アプリ起動中に計測", out _usageValue), 0, 0);
-            cards.Controls.Add(BuildStatCard("連続利用", "こまめな休憩を意識", out _streakValue), 1, 0);
-            var activeCard = BuildStatCard("今日の目標", "目安: 8時間以内", out var goalValue);
+            cards.Controls.Add(BuildStatCard("今日のPC利用時間", "アプリ起動中に計測中", out _usageValue, out _usageCaption), 0, 0);
+            cards.Controls.Add(BuildStatCard("連続利用", "こまめな休憩を意識", out _streakValue, out _), 1, 0);
+            var activeCard = BuildStatCard("今日の目標", "目安: 8時間以内", out var goalValue, out _, marginRight: 0);
             goalValue.Text = "8 時間";
-            _goalProgress = new ProgressBar { Location = new Point(20, 111), Size = new Size(190, 8), Maximum = 100, Style = ProgressBarStyle.Continuous, ForeColor = AccentColor };
+            _goalProgress = new ProgressBar { Location = new Point(20, 108), Size = new Size(190, 8), Maximum = 100, Style = ProgressBarStyle.Continuous, ForeColor = AccentColor };
             activeCard.Controls.Add(_goalProgress);
             cards.Controls.Add(activeCard, 2, 0);
             return cards;
         }
 
-        private Control BuildStatCard(string heading, string caption, out Label value)
+        private Control BuildStatCard(string heading, string caption, out Label value, out Label note, int marginRight = 14)
         {
-            var card = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Margin = new Padding(0, 0, 14, 0), Padding = new Padding(20) };
+            var card = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Margin = new Padding(0, 0, marginRight, 0), Padding = new Padding(20) };
             var title = MakeLabel(heading, 10, MutedColor, true);
-            title.Location = new Point(20, 18);
+            title.Location = new Point(20, 16);
             title.AutoSize = true;
             card.Controls.Add(title);
             value = MakeLabel("0 分", 23, InkColor, true);
-            value.Location = new Point(20, 47);
+            value.Location = new Point(20, 44);
             value.AutoSize = true;
             card.Controls.Add(value);
-            var note = MakeLabel(caption, 9, MutedColor);
-            note.Location = new Point(20, 87);
+            note = MakeLabel(caption, 9, MutedColor);
+            note.Location = new Point(20, 84);
             note.AutoSize = true;
             card.Controls.Add(note);
             return card;
         }
 
+        private Control BuildWeeklyHistoryCard()
+        {
+            var card = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.White,
+                Margin = new Padding(0, 4, 0, 14),
+                Padding = new Padding(22, 16, 22, 14)
+            };
+
+            var topBar = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = Color.White };
+
+            var title = MakeLabel("週間スクリーンタイム", 13, InkColor, true);
+            title.Location = new Point(0, 0);
+            title.AutoSize = true;
+            topBar.Controls.Add(title);
+
+            _weekAverageLabel = MakeLabel("1日平均: 0 分", 9.5F, AccentColor, true);
+            _weekAverageLabel.Location = new Point(2, 24);
+            _weekAverageLabel.AutoSize = true;
+            topBar.Controls.Add(_weekAverageLabel);
+
+            var navFlow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Right,
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Padding = new Padding(0, 4, 0, 0),
+                BackColor = Color.White
+            };
+
+            _prevWeekButton = MakeSecondaryButton("◀ 前週", 76, 30);
+            _prevWeekButton.Click += (_, _) => ShiftSelectedWeek(-7);
+
+            _weekRangeLabel = MakeLabel("", 9.5F, InkColor, true);
+            _weekRangeLabel.AutoSize = true;
+            _weekRangeLabel.Padding = new Padding(8, 6, 8, 0);
+
+            _nextWeekButton = MakeSecondaryButton("次週 ▶", 76, 30);
+            _nextWeekButton.Click += (_, _) => ShiftSelectedWeek(7);
+
+            _thisWeekButton = MakeSecondaryButton("今週", 56, 30);
+            _thisWeekButton.Click += (_, _) => ResetSelectedWeek();
+
+            navFlow.Controls.Add(_prevWeekButton);
+            navFlow.Controls.Add(_weekRangeLabel);
+            navFlow.Controls.Add(_nextWeekButton);
+            navFlow.Controls.Add(_thisWeekButton);
+            topBar.Controls.Add(navFlow);
+
+            _weeklyChart = new WeeklyChartControl { Dock = DockStyle.Fill };
+
+            card.Controls.Add(_weeklyChart);
+            card.Controls.Add(topBar);
+            return card;
+        }
+
         private Control BuildDetails()
         {
-            var row = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = CanvasColor, Padding = new Padding(0, 14, 0, 0) };
+            var row = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = CanvasColor, Padding = Padding.Empty };
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
 
             var goalCard = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Margin = new Padding(0, 0, 14, 0), Padding = new Padding(22) };
             var goalTitle = MakeLabel("バランスを整える", 13, InkColor, true);
-            goalTitle.Location = new Point(22, 22);
+            goalTitle.Location = new Point(22, 20);
             goalTitle.AutoSize = true;
             goalCard.Controls.Add(goalTitle);
             var goalDescription = MakeLabel("休憩をはさみながら、無理のないペースで過ごしましょう。\nこのアプリは起動中のPC操作時間を記録します。", 10, MutedColor);
-            goalDescription.Location = new Point(22, 58);
+            goalDescription.Location = new Point(22, 54);
             goalDescription.Size = new Size(390, 48);
             goalCard.Controls.Add(goalDescription);
             _goalText = MakeLabel("今日の利用時間: 0 分", 10, AccentColor, true);
-            _goalText.Location = new Point(22, 127);
+            _goalText.Location = new Point(22, 120);
             _goalText.AutoSize = true;
             goalCard.Controls.Add(_goalText);
             row.Controls.Add(goalCard, 0, 0);
 
             var breakCard = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Margin = new Padding(0), Padding = new Padding(22) };
             var breakTitle = MakeLabel("ひと休みしませんか？", 13, InkColor, true);
-            breakTitle.Location = new Point(22, 22);
+            breakTitle.Location = new Point(22, 20);
             breakTitle.AutoSize = true;
             breakCard.Controls.Add(breakTitle);
             _statusLabel = MakeLabel("休憩間隔に達するとお知らせします。", 10, MutedColor);
-            _statusLabel.Location = new Point(22, 60);
+            _statusLabel.Location = new Point(22, 56);
             _statusLabel.Size = new Size(300, 40);
             breakCard.Controls.Add(_statusLabel);
             var breakButton = new Button
             {
-                Location = new Point(22, 116),
+                Location = new Point(22, 112),
                 Size = new Size(190, 40),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = AccentColor,
@@ -282,6 +434,19 @@ namespace Wellbeing
             var elapsed = Math.Clamp((long)Math.Round((now - _lastSample).TotalSeconds), 1, 5);
             _lastSample = now;
 
+            var today = TodayKey();
+            if (today != _currentDateKey)
+            {
+                var wasCurrentWeek = _selectedWeekStart == GetWeekStartMonday(DateTime.Today.AddDays(-1));
+                _currentDateKey = today;
+                if (wasCurrentWeek)
+                {
+                    _selectedWeekStart = GetWeekStartMonday(DateTime.Today);
+                }
+                PruneOldHistory();
+                SaveData();
+            }
+
             if (_breakEndsAt.HasValue)
             {
                 if (now >= _breakEndsAt.Value)
@@ -293,9 +458,12 @@ namespace Wellbeing
             }
             else if (GetIdleMilliseconds() <= 120_000)
             {
-                var today = TodayKey();
-                _data.DailySeconds.TryGetValue(today, out var seconds);
-                _data.DailySeconds[today] = seconds + elapsed;
+                if (_data.ScreenTimeTrackingEnabled)
+                {
+                    _data.DailySeconds.TryGetValue(today, out var seconds);
+                    _data.DailySeconds[today] = seconds + elapsed;
+                }
+
                 _activeStreakSeconds += elapsed;
                 if (_activeStreakSeconds >= _nextReminderAtSeconds)
                 {
@@ -357,13 +525,97 @@ namespace Wellbeing
             RefreshDashboard();
         }
 
+        private void ShiftSelectedWeek(int deltaDays)
+        {
+            var currentWeekStart = GetWeekStartMonday(DateTime.Today);
+            var candidate = _selectedWeekStart.AddDays(deltaDays);
+            if (candidate > currentWeekStart)
+            {
+                candidate = currentWeekStart;
+            }
+            _selectedWeekStart = candidate;
+            RefreshDashboard();
+        }
+
+        private void ResetSelectedWeek()
+        {
+            _selectedWeekStart = GetWeekStartMonday(DateTime.Today);
+            RefreshDashboard();
+        }
+
+        private void ConfirmAndClearHistory()
+        {
+            var confirm = MessageBox.Show(
+                this,
+                "保存されているすべてのスクリーンタイム履歴を削除しますか？\nこの操作は取り消せません。",
+                "履歴のクリア",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning);
+
+            if (confirm != DialogResult.Yes) return;
+
+            _data.DailySeconds.Clear();
+            SaveData();
+            RefreshDashboard();
+        }
+
+        private void PruneOldHistory()
+        {
+            if (_data.HistoryRetentionDays <= 0 || _data.DailySeconds.Count == 0) return;
+
+            var cutoff = DateTime.Today.AddDays(-_data.HistoryRetentionDays);
+            var keysToRemove = new List<string>();
+            foreach (var key in _data.DailySeconds.Keys)
+            {
+                if (DateTime.TryParseExact(key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
+                    && date < cutoff)
+                {
+                    keysToRemove.Add(key);
+                }
+            }
+
+            foreach (var key in keysToRemove)
+            {
+                _data.DailySeconds.Remove(key);
+            }
+        }
+
         private void RefreshDashboard()
         {
+            _dateLabel.Text = DateTime.Now.ToString("yyyy年M月d日 (ddd)");
+
             _data.DailySeconds.TryGetValue(TodayKey(), out var secondsToday);
             _usageValue.Text = FormatDuration(TimeSpan.FromSeconds(secondsToday));
+            _usageCaption.Text = _data.ScreenTimeTrackingEnabled ? "アプリ起動中に計測中" : "記録は一時停止中";
+            _usageCaption.ForeColor = _data.ScreenTimeTrackingEnabled ? MutedColor : WarningColor;
+
             _streakValue.Text = FormatDuration(TimeSpan.FromSeconds(_activeStreakSeconds));
             _goalText.Text = $"今日の利用時間: {FormatDuration(TimeSpan.FromSeconds(secondsToday))}";
             _goalProgress.Value = Math.Clamp((int)(secondsToday * 100 / (8 * 60 * 60)), 0, 100);
+
+            // Weekly chart & summary
+            var currentWeekStart = GetWeekStartMonday(DateTime.Today);
+            var weekEnd = _selectedWeekStart.AddDays(6);
+            _weekRangeLabel.Text = $"{_selectedWeekStart:yyyy/M/d} - {weekEnd:M/d}";
+            _nextWeekButton.Enabled = _selectedWeekStart < currentWeekStart;
+            _thisWeekButton.Enabled = _selectedWeekStart < currentWeekStart;
+
+            long weekTotalSeconds = 0;
+            var daysCounted = 0;
+            for (var i = 0; i < 7; i++)
+            {
+                var date = _selectedWeekStart.AddDays(i);
+                if (date > DateTime.Today) break;
+                daysCounted++;
+                if (_data.DailySeconds.TryGetValue(date.ToString("yyyy-MM-dd"), out var s))
+                {
+                    weekTotalSeconds += s;
+                }
+            }
+
+            var avgSeconds = daysCounted > 0 ? weekTotalSeconds / daysCounted : 0;
+            _weekAverageLabel.Text = $"1日平均: {FormatDuration(TimeSpan.FromSeconds(avgSeconds))}（合計: {FormatDuration(TimeSpan.FromSeconds(weekTotalSeconds))}）";
+            _weeklyChart.SetData(_selectedWeekStart, _data.DailySeconds);
 
             if (_breakEndsAt.HasValue)
             {
@@ -388,6 +640,12 @@ namespace Wellbeing
 
         private static string TodayKey() => DateTime.Now.ToString("yyyy-MM-dd");
 
+        private static DateTime GetWeekStartMonday(DateTime date)
+        {
+            var diff = (7 + (date.DayOfWeek - DayOfWeek.Monday)) % 7;
+            return date.Date.AddDays(-diff);
+        }
+
         private static Label MakeLabel(string text, float size, Color color, bool bold = false) => new()
         {
             Text = text,
@@ -395,6 +653,22 @@ namespace Wellbeing
             ForeColor = color,
             BackColor = Color.Transparent
         };
+
+        private static Button MakeSecondaryButton(string text, int width, int height)
+        {
+            var btn = new Button
+            {
+                Text = text,
+                Size = new Size(width, height),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = SubtleButtonColor,
+                ForeColor = InkColor,
+                Font = new Font("Yu Gothic UI", 9F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btn.FlatAppearance.BorderSize = 0;
+            return btn;
+        }
 
         private void LoadData()
         {
@@ -407,6 +681,9 @@ namespace Wellbeing
                 _data = loaded;
                 if (_data.BreakIntervalMinutes is not (25 or 50 or 60))
                     _data.BreakIntervalMinutes = 50;
+                if (_data.HistoryRetentionDays is not (30 or 90 or 180 or 365))
+                    _data.HistoryRetentionDays = 90;
+                PruneOldHistory();
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
             {
@@ -420,6 +697,7 @@ namespace Wellbeing
         {
             try
             {
+                PruneOldHistory();
                 var directory = Path.GetDirectoryName(_dataPath)!;
                 Directory.CreateDirectory(directory);
                 File.WriteAllText(_dataPath, JsonSerializer.Serialize(_data));
@@ -442,6 +720,8 @@ namespace Wellbeing
 
             public Dictionary<string, long> DailySeconds { get; set; } = new();
             public int BreakIntervalMinutes { get; set; } = 50;
+            public bool ScreenTimeTrackingEnabled { get; set; } = true;
+            public int HistoryRetentionDays { get; set; } = 90;
         }
     }
 }

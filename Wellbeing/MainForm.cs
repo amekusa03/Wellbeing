@@ -9,6 +9,21 @@ namespace Wellbeing
 {
     public partial class MainForm : Form
     {
+        private sealed record BreakSchedulePreset(string Label, int IntervalMinutes, int DurationMinutes)
+        {
+            public override string ToString() => Label;
+        }
+
+        private static readonly BreakSchedulePreset[] SchedulePresets =
+        {
+            new("25分ごとに 5分", 25, 5),
+            new("30分ごとに 5分", 30, 5),
+            new("45分ごとに 5分", 45, 5),
+            new("50分ごとに 5分", 50, 5),
+            new("60分ごとに 10分", 60, 10),
+            new("カスタム設定", 0, 0)
+        };
+
         private static readonly Color CanvasColor = Color.FromArgb(245, 247, 246);
         private static readonly Color InkColor = Color.FromArgb(35, 48, 44);
         private static readonly Color MutedColor = Color.FromArgb(115, 128, 122);
@@ -37,6 +52,7 @@ namespace Wellbeing
         private DateTime? _eyesightBreakEndsAt;
         private bool _saveErrorShown;
         private bool _isInitializing = true;
+        private bool _isSyncingSchedule;
 
         private Label _dateLabel = null!;
         private Label _usageValue = null!;
@@ -47,7 +63,12 @@ namespace Wellbeing
         private Label _statusLabel = null!;
         private Label _breakButtonLabel = null!;
         private ProgressBar _goalProgress = null!;
-        private ComboBox _intervalSelector = null!;
+
+        // Issue #5: Movement reminders & break schedule
+        private CheckBox _movementToggle = null!;
+        private ComboBox _scheduleSelector = null!;
+        private NumericUpDown _breakIntervalInput = null!;
+        private NumericUpDown _breakDurationInput = null!;
 
         // Issue #4: Eyesight reminders
         private CheckBox _eyesightToggle = null!;
@@ -300,35 +321,118 @@ namespace Wellbeing
             _grayscaleTestButton.Click += (_, _) => ToggleGrayscaleTest();
             sidebar.Controls.Add(_grayscaleTestButton);
 
-            var reminderTitle = MakeLabel("休憩リマインダー", 10, Color.FromArgb(150, 178, 165), true);
+            var reminderTitle = MakeLabel("運動・休憩リマインダー", 10, Color.FromArgb(150, 178, 165), true);
             reminderTitle.Location = new Point(25, 404);
             reminderTitle.AutoSize = true;
             sidebar.Controls.Add(reminderTitle);
 
-            _intervalSelector = new ComboBox
+            _movementToggle = new CheckBox
+            {
+                Text = "運動リマインダーを有効にする",
+                Checked = _data.MovementReminderEnabled,
+                Location = new Point(25, 430),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(224, 236, 230),
+                BackColor = Color.Transparent,
+                Font = new Font("Yu Gothic UI", 9F)
+            };
+            _movementToggle.CheckedChanged += (_, _) =>
+            {
+                if (_isInitializing) return;
+                _data.MovementReminderEnabled = _movementToggle.Checked;
+                UpdateMovementScheduleControlStates();
+                if (_data.MovementReminderEnabled)
+                {
+                    _nextReminderAtSeconds = _activeStreakSeconds + _data.BreakIntervalMinutes * 60L;
+                }
+                SaveData();
+                RefreshDashboard();
+            };
+            sidebar.Controls.Add(_movementToggle);
+
+            _scheduleSelector = new ComboBox
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                Font = new Font("Yu Gothic UI", 10),
-                Location = new Point(25, 434),
+                Font = new Font("Yu Gothic UI", 9.5F),
+                Location = new Point(25, 458),
                 Width = 186,
                 BackColor = Color.FromArgb(39, 62, 53),
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat
             };
-            _intervalSelector.Items.AddRange(new object[] { "25 分ごと", "50 分ごと", "60 分ごと" });
-            _intervalSelector.SelectedIndex = _data.BreakIntervalMinutes == 25 ? 0 : _data.BreakIntervalMinutes == 60 ? 2 : 1;
-            _intervalSelector.SelectedIndexChanged += (_, _) =>
+            foreach (var preset in SchedulePresets)
             {
-                if (_isInitializing) return;
-                _data.BreakIntervalMinutes = _intervalSelector.SelectedIndex switch { 0 => 25, 2 => 60, _ => 50 };
-                _nextReminderAtSeconds = _activeStreakSeconds + _data.BreakIntervalMinutes * 60L;
-                SaveData();
-                RefreshDashboard();
+                _scheduleSelector.Items.Add(preset);
+            }
+            _scheduleSelector.SelectedIndexChanged += (_, _) =>
+            {
+                if (_isInitializing || _isSyncingSchedule) return;
+                if (_scheduleSelector.SelectedItem is BreakSchedulePreset preset && preset.IntervalMinutes > 0)
+                {
+                    _isSyncingSchedule = true;
+                    _breakIntervalInput.Value = preset.IntervalMinutes;
+                    _breakDurationInput.Value = preset.DurationMinutes;
+                    _isSyncingSchedule = false;
+                    ApplyMovementSchedule(preset.IntervalMinutes, preset.DurationMinutes);
+                }
             };
-            sidebar.Controls.Add(_intervalSelector);
+            sidebar.Controls.Add(_scheduleSelector);
+
+            var intervalCaption = MakeLabel("間隔(分)", 8.5F, Color.FromArgb(188, 206, 197));
+            intervalCaption.Location = new Point(25, 492);
+            intervalCaption.AutoSize = true;
+            sidebar.Controls.Add(intervalCaption);
+
+            _breakIntervalInput = new NumericUpDown
+            {
+                Location = new Point(25, 512),
+                Width = 86,
+                Minimum = 10,
+                Maximum = 120,
+                Increment = 5,
+                Value = Math.Clamp(_data.BreakIntervalMinutes, 10, 120),
+                BackColor = Color.FromArgb(39, 62, 53),
+                ForeColor = Color.White,
+                Font = new Font("Yu Gothic UI", 9.5F)
+            };
+            _breakIntervalInput.ValueChanged += (_, _) =>
+            {
+                if (_isInitializing || _isSyncingSchedule) return;
+                ApplyMovementSchedule((int)_breakIntervalInput.Value, (int)_breakDurationInput.Value);
+                SelectMatchingSchedulePreset();
+            };
+            sidebar.Controls.Add(_breakIntervalInput);
+
+            var durationCaption = MakeLabel("休憩(分)", 8.5F, Color.FromArgb(188, 206, 197));
+            durationCaption.Location = new Point(125, 492);
+            durationCaption.AutoSize = true;
+            sidebar.Controls.Add(durationCaption);
+
+            _breakDurationInput = new NumericUpDown
+            {
+                Location = new Point(125, 512),
+                Width = 86,
+                Minimum = 1,
+                Maximum = 30,
+                Increment = 1,
+                Value = Math.Clamp(_data.BreakDurationMinutes, 1, 30),
+                BackColor = Color.FromArgb(39, 62, 53),
+                ForeColor = Color.White,
+                Font = new Font("Yu Gothic UI", 9.5F)
+            };
+            _breakDurationInput.ValueChanged += (_, _) =>
+            {
+                if (_isInitializing || _isSyncingSchedule) return;
+                ApplyMovementSchedule((int)_breakIntervalInput.Value, (int)_breakDurationInput.Value);
+                SelectMatchingSchedulePreset();
+            };
+            sidebar.Controls.Add(_breakDurationInput);
+
+            SelectMatchingSchedulePreset();
+            UpdateMovementScheduleControlStates();
 
             var eyesightTitle = MakeLabel("目の休憩リマインダー", 10, Color.FromArgb(150, 178, 165), true);
-            eyesightTitle.Location = new Point(25, 484);
+            eyesightTitle.Location = new Point(25, 558);
             eyesightTitle.AutoSize = true;
             sidebar.Controls.Add(eyesightTitle);
 
@@ -336,7 +440,7 @@ namespace Wellbeing
             {
                 Text = "目の休憩を有効にする",
                 Checked = _data.EyesightReminderEnabled,
-                Location = new Point(25, 512),
+                Location = new Point(25, 586),
                 AutoSize = true,
                 ForeColor = Color.FromArgb(224, 236, 230),
                 BackColor = Color.Transparent,
@@ -361,7 +465,7 @@ namespace Wellbeing
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = new Font("Yu Gothic UI", 9.5F),
-                Location = new Point(25, 542),
+                Location = new Point(25, 616),
                 Width = 98,
                 BackColor = Color.FromArgb(39, 62, 53),
                 ForeColor = Color.White,
@@ -384,7 +488,7 @@ namespace Wellbeing
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = new Font("Yu Gothic UI", 9.5F),
-                Location = new Point(131, 542),
+                Location = new Point(131, 616),
                 Width = 80,
                 BackColor = Color.FromArgb(39, 62, 53),
                 ForeColor = Color.White,
@@ -403,12 +507,12 @@ namespace Wellbeing
             sidebar.Controls.Add(_eyesightDurationSelector);
 
             var historyTitle = MakeLabel("履歴データの管理", 10, Color.FromArgb(150, 178, 165), true);
-            historyTitle.Location = new Point(25, 594);
+            historyTitle.Location = new Point(25, 668);
             historyTitle.AutoSize = true;
             sidebar.Controls.Add(historyTitle);
 
             var retentionCaption = MakeLabel("自動保持期間", 8.5F, Color.FromArgb(188, 206, 197));
-            retentionCaption.Location = new Point(25, 622);
+            retentionCaption.Location = new Point(25, 696);
             retentionCaption.AutoSize = true;
             sidebar.Controls.Add(retentionCaption);
 
@@ -416,7 +520,7 @@ namespace Wellbeing
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = new Font("Yu Gothic UI", 9.5F),
-                Location = new Point(25, 644),
+                Location = new Point(25, 718),
                 Width = 186,
                 BackColor = Color.FromArgb(39, 62, 53),
                 ForeColor = Color.White,
@@ -449,7 +553,7 @@ namespace Wellbeing
             var clearHistoryButton = new Button
             {
                 Text = "履歴をすべてクリア",
-                Location = new Point(25, 686),
+                Location = new Point(25, 760),
                 Size = new Size(186, 34),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(47, 68, 60),
@@ -462,7 +566,7 @@ namespace Wellbeing
             sidebar.Controls.Add(clearHistoryButton);
 
             var privacy = MakeLabel("利用時間はこのPC内に保存されます。\nアプリ起動中の操作を計測します。", 9, Color.FromArgb(171, 190, 181));
-            privacy.Location = new Point(25, 738);
+            privacy.Location = new Point(25, 810);
             privacy.Size = new Size(190, 52);
             sidebar.Controls.Add(privacy);
             return sidebar;
@@ -726,19 +830,9 @@ namespace Wellbeing
                     _eyesightStreakSeconds += elapsed;
                 }
 
-                if (_activeStreakSeconds >= _nextReminderAtSeconds)
+                if (_data.MovementReminderEnabled && _activeStreakSeconds >= _nextReminderAtSeconds)
                 {
-                    var result = MessageBox.Show(this,
-                        "少し画面から離れて、5分休憩しませんか？", "休憩の時間です",
-                        MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-                    if (result == DialogResult.Yes)
-                    {
-                        StartBreak();
-                    }
-                    else
-                    {
-                        _nextReminderAtSeconds = _activeStreakSeconds + 10 * 60;
-                    }
+                    PromptMovementBreak();
                 }
                 else if (_data.EyesightReminderEnabled
                     && !_eyesightBreakEndsAt.HasValue
@@ -802,10 +896,110 @@ namespace Wellbeing
 
         private void StartBreak()
         {
-            _breakEndsAt = DateTime.Now.AddMinutes(5);
+            _breakEndsAt = DateTime.Now.AddMinutes(_data.BreakDurationMinutes);
             _activeStreakSeconds = 0;
             _nextReminderAtSeconds = _data.BreakIntervalMinutes * 60L;
             RefreshDashboard();
+        }
+
+        private void ApplyMovementSchedule(int intervalMinutes, int durationMinutes)
+        {
+            _data.BreakIntervalMinutes = Math.Clamp(intervalMinutes, 10, 120);
+            _data.BreakDurationMinutes = Math.Clamp(durationMinutes, 1, 30);
+            _nextReminderAtSeconds = _activeStreakSeconds + _data.BreakIntervalMinutes * 60L;
+            SaveData();
+            RefreshDashboard();
+        }
+
+        private void SelectMatchingSchedulePreset()
+        {
+            var matched = SchedulePresets.Length - 1;
+            for (var i = 0; i < SchedulePresets.Length - 1; i++)
+            {
+                if (SchedulePresets[i].IntervalMinutes == _data.BreakIntervalMinutes
+                    && SchedulePresets[i].DurationMinutes == _data.BreakDurationMinutes)
+                {
+                    matched = i;
+                    break;
+                }
+            }
+            _isSyncingSchedule = true;
+            _scheduleSelector.SelectedIndex = matched;
+            _isSyncingSchedule = false;
+        }
+
+        private void UpdateMovementScheduleControlStates()
+        {
+            _scheduleSelector.Enabled = _data.MovementReminderEnabled;
+            _breakIntervalInput.Enabled = _data.MovementReminderEnabled;
+            _breakDurationInput.Enabled = _data.MovementReminderEnabled;
+        }
+
+        private void PromptMovementBreak()
+        {
+            using var dialog = new Form
+            {
+                Text = "運動・休憩の時間です",
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent,
+                MinimizeBox = false,
+                MaximizeBox = false,
+                ClientSize = new Size(380, 148),
+                BackColor = Color.White,
+                Font = new Font("Yu Gothic UI", 9.5F)
+            };
+
+            var message = MakeLabel(
+                $"少し画面から離れて、{_data.BreakDurationMinutes}分ほど体を動かして休憩しませんか？",
+                10F,
+                InkColor);
+            message.Location = new Point(20, 22);
+            message.Size = new Size(340, 48);
+            dialog.Controls.Add(message);
+
+            var choice = "snooze";
+
+            var startBtn = new Button
+            {
+                Text = "休憩する",
+                Location = new Point(20, 92),
+                Size = new Size(100, 34),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = AccentColor,
+                ForeColor = Color.White,
+                Font = new Font("Yu Gothic UI", 9.5F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            startBtn.FlatAppearance.BorderSize = 0;
+            startBtn.Click += (_, _) => { choice = "start"; dialog.Close(); };
+
+            var snoozeBtn = MakeSecondaryButton("後で通知 (5分)", 122, 34);
+            snoozeBtn.Location = new Point(128, 92);
+            snoozeBtn.Click += (_, _) => { choice = "snooze"; dialog.Close(); };
+
+            var skipBtn = MakeSecondaryButton("スキップ", 98, 34);
+            skipBtn.Location = new Point(258, 92);
+            skipBtn.Click += (_, _) => { choice = "skip"; dialog.Close(); };
+
+            dialog.Controls.Add(startBtn);
+            dialog.Controls.Add(snoozeBtn);
+            dialog.Controls.Add(skipBtn);
+            dialog.ShowDialog(this);
+
+            if (choice == "start")
+            {
+                StartBreak();
+            }
+            else if (choice == "skip")
+            {
+                _nextReminderAtSeconds = _activeStreakSeconds + _data.BreakIntervalMinutes * 60L;
+                RefreshDashboard();
+            }
+            else
+            {
+                _nextReminderAtSeconds = _activeStreakSeconds + 5 * 60L;
+                RefreshDashboard();
+            }
         }
 
         private void ToggleEyesightBreak()
@@ -1066,10 +1260,16 @@ namespace Wellbeing
                 _statusLabel.Text = $"休憩中です。あと {Math.Max(0, (int)remaining.TotalMinutes):D2}:{Math.Max(0, remaining.Seconds):D2}";
                 _breakButtonLabel.Text = "休憩を終了する";
             }
+            else if (!_data.MovementReminderEnabled)
+            {
+                _statusLabel.Text = "運動リマインダーはOFFです。必要なときに手動で休憩できます。";
+                _breakButtonLabel.Text = $"{_data.BreakDurationMinutes}分休憩を始める";
+            }
             else
             {
-                _statusLabel.Text = $"次のお知らせまで約 {Math.Max(0, _nextReminderAtSeconds - _activeStreakSeconds) / 60} 分";
-                _breakButtonLabel.Text = "5分休憩を始める";
+                var minsLeft = Math.Max(0, (int)Math.Ceiling((_nextReminderAtSeconds - _activeStreakSeconds) / 60.0));
+                _statusLabel.Text = $"{_data.BreakIntervalMinutes}分ごとに{_data.BreakDurationMinutes}分休憩（次のお知らせまで約 {minsLeft} 分）";
+                _breakButtonLabel.Text = $"{_data.BreakDurationMinutes}分休憩を始める";
             }
 
             if (_eyesightBreakEndsAt.HasValue)
@@ -1140,8 +1340,8 @@ namespace Wellbeing
                 if (loaded is null || loaded.DailySeconds is null)
                     throw new JsonException("保存データの形式が正しくありません。");
                 _data = loaded;
-                if (_data.BreakIntervalMinutes is not (25 or 50 or 60))
-                    _data.BreakIntervalMinutes = 50;
+                _data.BreakIntervalMinutes = Math.Clamp(_data.BreakIntervalMinutes, 10, 120);
+                _data.BreakDurationMinutes = Math.Clamp(_data.BreakDurationMinutes, 1, 30);
                 if (_data.HistoryRetentionDays is not (30 or 90 or 180 or 365))
                     _data.HistoryRetentionDays = 90;
                 _data.DailyLimitMinutes = Math.Clamp(_data.DailyLimitMinutes, 60, 12 * 60);
@@ -1185,7 +1385,9 @@ namespace Wellbeing
             public ActivityData() { }
 
             public Dictionary<string, long> DailySeconds { get; set; } = new();
+            public bool MovementReminderEnabled { get; set; } = true;
             public int BreakIntervalMinutes { get; set; } = 50;
+            public int BreakDurationMinutes { get; set; } = 5;
             public bool ScreenTimeTrackingEnabled { get; set; } = true;
             public int HistoryRetentionDays { get; set; } = 90;
             public bool DailyLimitEnabled { get; set; } = true;

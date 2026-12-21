@@ -13,6 +13,7 @@ namespace Wellbeing
         private static readonly Color InkColor = Color.FromArgb(35, 48, 44);
         private static readonly Color MutedColor = Color.FromArgb(115, 128, 122);
         private static readonly Color AccentColor = Color.FromArgb(54, 133, 103);
+        private static readonly Color EyeAccentColor = Color.FromArgb(58, 124, 165);
         private static readonly Color SubtleButtonColor = Color.FromArgb(236, 241, 238);
         private static readonly Color WarningColor = Color.FromArgb(209, 102, 78);
 
@@ -29,8 +30,11 @@ namespace Wellbeing
         private DateTime _selectedWeekStart = GetWeekStartMonday(DateTime.Today);
         private long _activeStreakSeconds;
         private long _nextReminderAtSeconds;
+        private long _eyesightStreakSeconds;
+        private long _nextEyesightReminderAtSeconds;
         private long _secondsSinceSave;
         private DateTime? _breakEndsAt;
+        private DateTime? _eyesightBreakEndsAt;
         private bool _saveErrorShown;
         private bool _isInitializing = true;
 
@@ -42,9 +46,15 @@ namespace Wellbeing
         private Label _goalCaption = null!;
         private Label _statusLabel = null!;
         private Label _breakButtonLabel = null!;
-        private Label _goalText = null!;
         private ProgressBar _goalProgress = null!;
         private ComboBox _intervalSelector = null!;
+
+        // Issue #4: Eyesight reminders
+        private CheckBox _eyesightToggle = null!;
+        private ComboBox _eyesightIntervalSelector = null!;
+        private ComboBox _eyesightDurationSelector = null!;
+        private Label _eyesightStatusLabel = null!;
+        private Label _eyesightButtonLabel = null!;
 
         // Issue #1: Screen time tracking toggle, weekly chart, and history management
         private CheckBox _trackingToggle = null!;
@@ -88,6 +98,7 @@ namespace Wellbeing
             _isInitializing = false;
             _lastSample = DateTime.Now;
             _nextReminderAtSeconds = _data.BreakIntervalMinutes * 60L;
+            _nextEyesightReminderAtSeconds = _data.EyesightIntervalMinutes * 60L;
             _timer.Tick += OnTimerTick;
             _timer.Start();
             FormClosed += (_, _) =>
@@ -316,13 +327,88 @@ namespace Wellbeing
             };
             sidebar.Controls.Add(_intervalSelector);
 
+            var eyesightTitle = MakeLabel("目の休憩リマインダー", 10, Color.FromArgb(150, 178, 165), true);
+            eyesightTitle.Location = new Point(25, 484);
+            eyesightTitle.AutoSize = true;
+            sidebar.Controls.Add(eyesightTitle);
+
+            _eyesightToggle = new CheckBox
+            {
+                Text = "目の休憩を有効にする",
+                Checked = _data.EyesightReminderEnabled,
+                Location = new Point(25, 512),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(224, 236, 230),
+                BackColor = Color.Transparent,
+                Font = new Font("Yu Gothic UI", 9.5F)
+            };
+            _eyesightToggle.CheckedChanged += (_, _) =>
+            {
+                if (_isInitializing) return;
+                _data.EyesightReminderEnabled = _eyesightToggle.Checked;
+                _eyesightIntervalSelector.Enabled = _data.EyesightReminderEnabled;
+                _eyesightDurationSelector.Enabled = _data.EyesightReminderEnabled;
+                if (_data.EyesightReminderEnabled)
+                {
+                    _nextEyesightReminderAtSeconds = _eyesightStreakSeconds + _data.EyesightIntervalMinutes * 60L;
+                }
+                SaveData();
+                RefreshDashboard();
+            };
+            sidebar.Controls.Add(_eyesightToggle);
+
+            _eyesightIntervalSelector = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = new Font("Yu Gothic UI", 9.5F),
+                Location = new Point(25, 542),
+                Width = 98,
+                BackColor = Color.FromArgb(39, 62, 53),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Enabled = _data.EyesightReminderEnabled
+            };
+            _eyesightIntervalSelector.Items.AddRange(new object[] { "15 分ごと", "20 分ごと", "30 分ごと" });
+            _eyesightIntervalSelector.SelectedIndex = _data.EyesightIntervalMinutes switch { 15 => 0, 30 => 2, _ => 1 };
+            _eyesightIntervalSelector.SelectedIndexChanged += (_, _) =>
+            {
+                if (_isInitializing) return;
+                _data.EyesightIntervalMinutes = _eyesightIntervalSelector.SelectedIndex switch { 0 => 15, 2 => 30, _ => 20 };
+                _nextEyesightReminderAtSeconds = _eyesightStreakSeconds + _data.EyesightIntervalMinutes * 60L;
+                SaveData();
+                RefreshDashboard();
+            };
+            sidebar.Controls.Add(_eyesightIntervalSelector);
+
+            _eyesightDurationSelector = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = new Font("Yu Gothic UI", 9.5F),
+                Location = new Point(131, 542),
+                Width = 80,
+                BackColor = Color.FromArgb(39, 62, 53),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Enabled = _data.EyesightReminderEnabled
+            };
+            _eyesightDurationSelector.Items.AddRange(new object[] { "20 秒", "30 秒" });
+            _eyesightDurationSelector.SelectedIndex = _data.EyesightBreakSeconds >= 30 ? 1 : 0;
+            _eyesightDurationSelector.SelectedIndexChanged += (_, _) =>
+            {
+                if (_isInitializing) return;
+                _data.EyesightBreakSeconds = _eyesightDurationSelector.SelectedIndex == 1 ? 30 : 20;
+                SaveData();
+                RefreshDashboard();
+            };
+            sidebar.Controls.Add(_eyesightDurationSelector);
+
             var historyTitle = MakeLabel("履歴データの管理", 10, Color.FromArgb(150, 178, 165), true);
-            historyTitle.Location = new Point(25, 490);
+            historyTitle.Location = new Point(25, 594);
             historyTitle.AutoSize = true;
             sidebar.Controls.Add(historyTitle);
 
             var retentionCaption = MakeLabel("自動保持期間", 8.5F, Color.FromArgb(188, 206, 197));
-            retentionCaption.Location = new Point(25, 518);
+            retentionCaption.Location = new Point(25, 622);
             retentionCaption.AutoSize = true;
             sidebar.Controls.Add(retentionCaption);
 
@@ -330,7 +416,7 @@ namespace Wellbeing
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = new Font("Yu Gothic UI", 9.5F),
-                Location = new Point(25, 540),
+                Location = new Point(25, 644),
                 Width = 186,
                 BackColor = Color.FromArgb(39, 62, 53),
                 ForeColor = Color.White,
@@ -363,7 +449,7 @@ namespace Wellbeing
             var clearHistoryButton = new Button
             {
                 Text = "履歴をすべてクリア",
-                Location = new Point(25, 582),
+                Location = new Point(25, 686),
                 Size = new Size(186, 34),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(47, 68, 60),
@@ -376,7 +462,7 @@ namespace Wellbeing
             sidebar.Controls.Add(clearHistoryButton);
 
             var privacy = MakeLabel("利用時間はこのPC内に保存されます。\nアプリ起動中の操作を計測します。", 9, Color.FromArgb(171, 190, 181));
-            privacy.Location = new Point(25, 634);
+            privacy.Location = new Point(25, 738);
             privacy.Size = new Size(190, 52);
             sidebar.Controls.Add(privacy);
             return sidebar;
@@ -522,37 +608,22 @@ namespace Wellbeing
         private Control BuildDetails()
         {
             var row = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = CanvasColor, Padding = Padding.Empty };
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
 
-            var goalCard = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Margin = new Padding(0, 0, 14, 0), Padding = new Padding(22) };
-            var goalTitle = MakeLabel("バランスを整える", 13, InkColor, true);
-            goalTitle.Location = new Point(22, 20);
-            goalTitle.AutoSize = true;
-            goalCard.Controls.Add(goalTitle);
-            var goalDescription = MakeLabel("休憩をはさみながら、無理のないペースで過ごしましょう。\nこのアプリは起動中のPC操作時間を記録します。", 10, MutedColor);
-            goalDescription.Location = new Point(22, 54);
-            goalDescription.Size = new Size(390, 48);
-            goalCard.Controls.Add(goalDescription);
-            _goalText = MakeLabel("今日の利用時間: 0 分", 10, AccentColor, true);
-            _goalText.Location = new Point(22, 120);
-            _goalText.AutoSize = true;
-            goalCard.Controls.Add(_goalText);
-            row.Controls.Add(goalCard, 0, 0);
-
-            var breakCard = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Margin = new Padding(0), Padding = new Padding(22) };
-            var breakTitle = MakeLabel("ひと休みしませんか？", 13, InkColor, true);
+            var breakCard = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Margin = new Padding(0, 0, 14, 0), Padding = new Padding(22) };
+            var breakTitle = MakeLabel("運動・休憩リマインダー", 13, InkColor, true);
             breakTitle.Location = new Point(22, 20);
             breakTitle.AutoSize = true;
             breakCard.Controls.Add(breakTitle);
             _statusLabel = MakeLabel("休憩間隔に達するとお知らせします。", 10, MutedColor);
             _statusLabel.Location = new Point(22, 56);
-            _statusLabel.Size = new Size(300, 40);
+            _statusLabel.Size = new Size(340, 44);
             breakCard.Controls.Add(_statusLabel);
             var breakButton = new Button
             {
-                Location = new Point(22, 112),
-                Size = new Size(190, 40),
+                Location = new Point(22, 114),
+                Size = new Size(196, 40),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = AccentColor,
                 ForeColor = Color.White,
@@ -567,7 +638,36 @@ namespace Wellbeing
             breakButton.Controls.Add(_breakButtonLabel);
             breakButton.Click += (_, _) => ToggleBreak();
             breakCard.Controls.Add(breakButton);
-            row.Controls.Add(breakCard, 1, 0);
+            row.Controls.Add(breakCard, 0, 0);
+
+            var eyesightCard = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Margin = Padding.Empty, Padding = new Padding(22) };
+            var eyesightTitle = MakeLabel("目の休憩リマインダー", 13, InkColor, true);
+            eyesightTitle.Location = new Point(22, 20);
+            eyesightTitle.AutoSize = true;
+            eyesightCard.Controls.Add(eyesightTitle);
+            _eyesightStatusLabel = MakeLabel("目の休憩リマインダーはOFFです。", 10, MutedColor);
+            _eyesightStatusLabel.Location = new Point(22, 56);
+            _eyesightStatusLabel.Size = new Size(340, 44);
+            eyesightCard.Controls.Add(_eyesightStatusLabel);
+            var eyesightButton = new Button
+            {
+                Location = new Point(22, 114),
+                Size = new Size(210, 40),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = EyeAccentColor,
+                ForeColor = Color.White,
+                Font = new Font("Yu Gothic UI", 10, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            eyesightButton.FlatAppearance.BorderSize = 0;
+            _eyesightButtonLabel = MakeLabel("20秒の目の休憩を始める", 10, Color.White, true);
+            _eyesightButtonLabel.AutoSize = false;
+            _eyesightButtonLabel.TextAlign = ContentAlignment.MiddleCenter;
+            _eyesightButtonLabel.Dock = DockStyle.Fill;
+            eyesightButton.Controls.Add(_eyesightButtonLabel);
+            eyesightButton.Click += (_, _) => ToggleEyesightBreak();
+            eyesightCard.Controls.Add(eyesightButton);
+            row.Controls.Add(eyesightCard, 1, 0);
             return row;
         }
 
@@ -583,6 +683,10 @@ namespace Wellbeing
                 var wasCurrentWeek = _selectedWeekStart == GetWeekStartMonday(DateTime.Today.AddDays(-1));
                 _currentDateKey = today;
                 _grayscaleSuppressedDate = null;
+                _activeStreakSeconds = 0;
+                _eyesightStreakSeconds = 0;
+                _nextReminderAtSeconds = _data.BreakIntervalMinutes * 60L;
+                _nextEyesightReminderAtSeconds = _data.EyesightIntervalMinutes * 60L;
                 if (wasCurrentWeek)
                 {
                     _selectedWeekStart = GetWeekStartMonday(DateTime.Today);
@@ -590,6 +694,11 @@ namespace Wellbeing
                 PruneOldHistory();
                 EvaluateGrayscaleState();
                 SaveData();
+            }
+
+            if (_eyesightBreakEndsAt.HasValue && now >= _eyesightBreakEndsAt.Value)
+            {
+                FinishEyesightBreak(notifyCompletion: true);
             }
 
             if (_breakEndsAt.HasValue)
@@ -611,7 +720,12 @@ namespace Wellbeing
                     CheckDailyLimitReached(today, seconds);
                 }
 
-                _activeStreakSeconds += elapsed;
+                if (!_eyesightBreakEndsAt.HasValue)
+                {
+                    _activeStreakSeconds += elapsed;
+                    _eyesightStreakSeconds += elapsed;
+                }
+
                 if (_activeStreakSeconds >= _nextReminderAtSeconds)
                 {
                     var result = MessageBox.Show(this,
@@ -626,10 +740,32 @@ namespace Wellbeing
                         _nextReminderAtSeconds = _activeStreakSeconds + 10 * 60;
                     }
                 }
+                else if (_data.EyesightReminderEnabled
+                    && !_eyesightBreakEndsAt.HasValue
+                    && _eyesightStreakSeconds >= _nextEyesightReminderAtSeconds)
+                {
+                    var result = MessageBox.Show(
+                        this,
+                        $"画面から目を離して、遠くを {_data.EyesightBreakSeconds} 秒ほど眺めて目を休めましょう。\n今すぐ目の休憩を始めますか？",
+                        "目の休憩の時間です",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Information);
+                    if (result == DialogResult.Yes)
+                    {
+                        StartEyesightBreak();
+                    }
+                    else
+                    {
+                        _nextEyesightReminderAtSeconds = _eyesightStreakSeconds + 5 * 60;
+                    }
+                }
             }
             else
             {
                 _activeStreakSeconds = 0;
+                _eyesightStreakSeconds = 0;
+                _nextReminderAtSeconds = _data.BreakIntervalMinutes * 60L;
+                _nextEyesightReminderAtSeconds = _data.EyesightIntervalMinutes * 60L;
             }
 
             _secondsSinceSave += elapsed;
@@ -670,6 +806,44 @@ namespace Wellbeing
             _activeStreakSeconds = 0;
             _nextReminderAtSeconds = _data.BreakIntervalMinutes * 60L;
             RefreshDashboard();
+        }
+
+        private void ToggleEyesightBreak()
+        {
+            if (_eyesightBreakEndsAt.HasValue)
+            {
+                FinishEyesightBreak(notifyCompletion: false);
+            }
+            else
+            {
+                StartEyesightBreak();
+            }
+        }
+
+        private void StartEyesightBreak()
+        {
+            _eyesightBreakEndsAt = DateTime.Now.AddSeconds(_data.EyesightBreakSeconds);
+            _eyesightStreakSeconds = 0;
+            _nextEyesightReminderAtSeconds = _data.EyesightIntervalMinutes * 60L;
+            RefreshDashboard();
+        }
+
+        private void FinishEyesightBreak(bool notifyCompletion)
+        {
+            _eyesightBreakEndsAt = null;
+            _eyesightStreakSeconds = 0;
+            _nextEyesightReminderAtSeconds = _data.EyesightIntervalMinutes * 60L;
+            RefreshDashboard();
+
+            if (notifyCompletion)
+            {
+                MessageBox.Show(
+                    this,
+                    "目の休憩が完了しました。作業に戻ることができます。",
+                    "目の休憩が完了しました",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
         }
 
         private void ShiftSelectedWeek(int deltaDays)
@@ -825,7 +999,6 @@ namespace Wellbeing
             _usageCaption.ForeColor = _data.ScreenTimeTrackingEnabled ? MutedColor : WarningColor;
 
             _streakValue.Text = FormatDuration(TimeSpan.FromSeconds(_activeStreakSeconds));
-            _goalText.Text = $"今日の利用時間: {FormatDuration(TimeSpan.FromSeconds(secondsToday))}";
 
             _grayscaleBanner.Visible = _grayscale.IsActive;
             if (_grayscale.IsActive)
@@ -898,6 +1071,24 @@ namespace Wellbeing
                 _statusLabel.Text = $"次のお知らせまで約 {Math.Max(0, _nextReminderAtSeconds - _activeStreakSeconds) / 60} 分";
                 _breakButtonLabel.Text = "5分休憩を始める";
             }
+
+            if (_eyesightBreakEndsAt.HasValue)
+            {
+                var remSeconds = Math.Max(0, (int)Math.Ceiling((_eyesightBreakEndsAt.Value - DateTime.Now).TotalSeconds));
+                _eyesightStatusLabel.Text = $"目の休憩中です。遠くを見て目を休めましょう（あと {remSeconds} 秒）";
+                _eyesightButtonLabel.Text = "目の休憩を終了する";
+            }
+            else if (!_data.EyesightReminderEnabled)
+            {
+                _eyesightStatusLabel.Text = "目の休憩リマインダーはOFFです。サイドバーから有効にできます。";
+                _eyesightButtonLabel.Text = $"{_data.EyesightBreakSeconds}秒の目の休憩を始める";
+            }
+            else
+            {
+                var minsLeft = Math.Max(0, (int)Math.Ceiling((_nextEyesightReminderAtSeconds - _eyesightStreakSeconds) / 60.0));
+                _eyesightStatusLabel.Text = $"{_data.EyesightIntervalMinutes}分ごとに{_data.EyesightBreakSeconds}秒休憩（次のお知らせまで約 {minsLeft} 分）";
+                _eyesightButtonLabel.Text = $"{_data.EyesightBreakSeconds}秒の目の休憩を始める";
+            }
         }
 
         private static string FormatDuration(TimeSpan duration)
@@ -954,6 +1145,10 @@ namespace Wellbeing
                 if (_data.HistoryRetentionDays is not (30 or 90 or 180 or 365))
                     _data.HistoryRetentionDays = 90;
                 _data.DailyLimitMinutes = Math.Clamp(_data.DailyLimitMinutes, 60, 12 * 60);
+                if (_data.EyesightIntervalMinutes is not (15 or 20 or 30))
+                    _data.EyesightIntervalMinutes = 20;
+                if (_data.EyesightBreakSeconds is not (20 or 30))
+                    _data.EyesightBreakSeconds = 20;
                 PruneOldHistory();
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
@@ -997,6 +1192,9 @@ namespace Wellbeing
             public int DailyLimitMinutes { get; set; } = 480;
             public string? LastLimitNotifiedDate { get; set; }
             public bool GrayscaleOnLimitEnabled { get; set; } = false;
+            public bool EyesightReminderEnabled { get; set; } = false;
+            public int EyesightIntervalMinutes { get; set; } = 20;
+            public int EyesightBreakSeconds { get; set; } = 20;
         }
     }
 }

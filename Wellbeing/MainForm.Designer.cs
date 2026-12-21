@@ -1,6 +1,6 @@
-﻿namespace Wellbeing
+namespace Wellbeing
 {
-    partial class Form1
+    partial class MainForm
     {
         /// <summary>
         ///  Required designer variable.
@@ -30,13 +30,13 @@
         {
             SuspendLayout();
             // 
-            // Form1
+            // MainForm
             // 
             AutoScaleDimensions = new SizeF(7F, 15F);
             AutoScaleMode = AutoScaleMode.Font;
             ClientSize = new Size(794, 450);
-            Name = "Form1";
-            Text = "Form1";
+            Name = "MainForm";
+            Text = "Wellbeing";
             ResumeLayout(false);
         }
 

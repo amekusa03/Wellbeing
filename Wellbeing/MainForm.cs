@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace Wellbeing
 {
-    public partial class Form1 : Form
+    public partial class MainForm : Form
     {
         private static readonly Color CanvasColor = Color.FromArgb(245, 247, 246);
         private static readonly Color InkColor = Color.FromArgb(35, 48, 44);
@@ -42,7 +42,7 @@ namespace Wellbeing
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetLastInputInfo(ref LastInputInfo info);
 
-        public Form1()
+        public MainForm()
         {
             InitializeComponent();
             LoadData();

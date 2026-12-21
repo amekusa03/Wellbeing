@@ -1,4 +1,4 @@
-using System.ComponentModel;
+﻿using System.ComponentModel;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -31,6 +31,10 @@ namespace Wellbeing
         private ProgressBar _goalProgress = null!;
         private ComboBox _intervalSelector = null!;
 
+        // Tray icon members (placeholder)
+        private NotifyIcon? _trayIcon;
+        private ToolStripMenuItem? _trayMovementItem;
+
         [StructLayout(LayoutKind.Sequential)]
         private struct LastInputInfo
         {
@@ -46,6 +50,7 @@ namespace Wellbeing
         {
             InitializeComponent();
             LoadData();
+            InitializeTrayIcon();
             BuildDashboard();
             _lastSample = DateTime.Now;
             _nextReminderAtSeconds = _data.BreakIntervalMinutes * 60L;
@@ -57,6 +62,11 @@ namespace Wellbeing
                 SaveData();
             };
             RefreshDashboard();
+        }
+
+        private void InitializeTrayIcon()
+        {
+            // Stub: initializes tray icon members
         }
 
         private void BuildDashboard()

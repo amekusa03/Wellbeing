@@ -76,7 +76,7 @@ namespace Wellbeing
         private Label _goalValue = null!;
         private Label _goalCaption = null!;
         private Label _statusLabel = null!;
-        private Label _breakButtonLabel = null!;
+        private Button _breakButton = null!;
         private ProgressBar _goalProgress = null!;
 
         // Issue #5: Movement reminders & break schedule
@@ -90,7 +90,7 @@ namespace Wellbeing
         private ComboBox _eyesightIntervalSelector = null!;
         private ComboBox _eyesightDurationSelector = null!;
         private Label _eyesightStatusLabel = null!;
-        private Label _eyesightButtonLabel = null!;
+        private Button _eyesightButton = null!;
 
         // Issue #1: Screen time tracking toggle, weekly chart, and history management
         private CheckBox _trackingToggle = null!;
@@ -156,7 +156,7 @@ namespace Wellbeing
             var menu = new ContextMenuStrip();
             var openItem = new ToolStripMenuItem("ダッシュボードを開く", null, (_, _) => RestoreFromTray());
             _trayMovementItem = new ToolStripMenuItem("運動休憩を始める", null, (_, _) => ToggleBreak());
-            _trayEyesightItem = new ToolStripMenuItem("目の休憩を始める", null, (_, _) => ToggleEyesightBreak());
+            _trayEyesightItem = new ToolStripMenuItem("休憩目のを始める", null, (_, _) => ToggleEyesightBreak());
             _trayGrayscaleItem = new ToolStripMenuItem("グレースケールを一時解除", null, (_, _) => DismissGrayscale())
             {
                 Visible = false
@@ -873,8 +873,9 @@ namespace Wellbeing
             _statusLabel.Location = new Point(22, 56);
             _statusLabel.Size = new Size(340, 44);
             breakCard.Controls.Add(_statusLabel);
-            var breakButton = new Button
+            _breakButton = new Button
             {
+                Text = "5分休憩を始める",
                 Location = new Point(22, 114),
                 Size = new Size(196, 40),
                 FlatStyle = FlatStyle.Flat,
@@ -883,14 +884,9 @@ namespace Wellbeing
                 Font = new Font("Yu Gothic UI", 10, FontStyle.Bold),
                 Cursor = Cursors.Hand
             };
-            breakButton.FlatAppearance.BorderSize = 0;
-            _breakButtonLabel = MakeLabel("5分休憩を始める", 10, Color.White, true);
-            _breakButtonLabel.AutoSize = false;
-            _breakButtonLabel.TextAlign = ContentAlignment.MiddleCenter;
-            _breakButtonLabel.Dock = DockStyle.Fill;
-            breakButton.Controls.Add(_breakButtonLabel);
-            breakButton.Click += (_, _) => ToggleBreak();
-            breakCard.Controls.Add(breakButton);
+            _breakButton.FlatAppearance.BorderSize = 0;
+            _breakButton.Click += (_, _) => ToggleBreak();
+            breakCard.Controls.Add(_breakButton);
             row.Controls.Add(breakCard, 0, 0);
 
             var eyesightCard = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Margin = Padding.Empty, Padding = new Padding(22) };
@@ -902,8 +898,9 @@ namespace Wellbeing
             _eyesightStatusLabel.Location = new Point(22, 56);
             _eyesightStatusLabel.Size = new Size(340, 44);
             eyesightCard.Controls.Add(_eyesightStatusLabel);
-            var eyesightButton = new Button
+            _eyesightButton = new Button
             {
+                Text = "20秒の目の休憩を始める",
                 Location = new Point(22, 114),
                 Size = new Size(210, 40),
                 FlatStyle = FlatStyle.Flat,
@@ -912,14 +909,9 @@ namespace Wellbeing
                 Font = new Font("Yu Gothic UI", 10, FontStyle.Bold),
                 Cursor = Cursors.Hand
             };
-            eyesightButton.FlatAppearance.BorderSize = 0;
-            _eyesightButtonLabel = MakeLabel("20秒の目の休憩を始める", 10, Color.White, true);
-            _eyesightButtonLabel.AutoSize = false;
-            _eyesightButtonLabel.TextAlign = ContentAlignment.MiddleCenter;
-            _eyesightButtonLabel.Dock = DockStyle.Fill;
-            eyesightButton.Controls.Add(_eyesightButtonLabel);
-            eyesightButton.Click += (_, _) => ToggleEyesightBreak();
-            eyesightCard.Controls.Add(eyesightButton);
+            _eyesightButton.FlatAppearance.BorderSize = 0;
+            _eyesightButton.Click += (_, _) => ToggleEyesightBreak();
+            eyesightCard.Controls.Add(_eyesightButton);
             row.Controls.Add(eyesightCard, 1, 0);
             return row;
         }
@@ -1490,20 +1482,20 @@ namespace Wellbeing
             {
                 var remaining = _breakEndsAt.Value - DateTime.Now;
                 _statusLabel.Text = $"休憩中です。あと {Math.Max(0, (int)remaining.TotalMinutes):D2}:{Math.Max(0, remaining.Seconds):D2}";
-                _breakButtonLabel.Text = "休憩を終了する";
+                _breakButton.Text = "休憩を終了する";
                 _trayMovementItem.Text = "運動休憩を終了する";
             }
             else if (!_data.MovementReminderEnabled)
             {
                 _statusLabel.Text = "運動リマインダーはOFFです。必要なときに手動で休憩できます。";
-                _breakButtonLabel.Text = $"{_data.BreakDurationMinutes}分休憩を始める";
+                _breakButton.Text = $"{_data.BreakDurationMinutes}分休憩を始める";
                 _trayMovementItem.Text = $"{_data.BreakDurationMinutes}分の運動休憩を始める";
             }
             else
             {
                 var minsLeft = Math.Max(0, (int)Math.Ceiling((_nextReminderAtSeconds - _activeStreakSeconds) / 60.0));
                 _statusLabel.Text = $"{_data.BreakIntervalMinutes}分ごとに{_data.BreakDurationMinutes}分休憩（次のお知らせまで約 {minsLeft} 分）";
-                _breakButtonLabel.Text = $"{_data.BreakDurationMinutes}分休憩を始める";
+                _breakButton.Text = $"{_data.BreakDurationMinutes}分休憩を始める";
                 _trayMovementItem.Text = $"{_data.BreakDurationMinutes}分の運動休憩を始める";
             }
 
@@ -1511,20 +1503,20 @@ namespace Wellbeing
             {
                 var remSeconds = Math.Max(0, (int)Math.Ceiling((_eyesightBreakEndsAt.Value - DateTime.Now).TotalSeconds));
                 _eyesightStatusLabel.Text = $"目の休憩中です。遠くを見て目を休めましょう（あと {remSeconds} 秒）";
-                _eyesightButtonLabel.Text = "目の休憩を終了する";
+                _eyesightButton.Text = "目の休憩を終了する";
                 _trayEyesightItem.Text = "目の休憩を終了する";
             }
             else if (!_data.EyesightReminderEnabled)
             {
                 _eyesightStatusLabel.Text = "目の休憩リマインダーはOFFです。サイドバーから有効にできます。";
-                _eyesightButtonLabel.Text = $"{_data.EyesightBreakSeconds}秒の目の休憩を始める";
+                _eyesightButton.Text = $"{_data.EyesightBreakSeconds}秒の目の休憩を始める";
                 _trayEyesightItem.Text = $"{_data.EyesightBreakSeconds}秒の目の休憩を始める";
             }
             else
             {
                 var minsLeft = Math.Max(0, (int)Math.Ceiling((_nextEyesightReminderAtSeconds - _eyesightStreakSeconds) / 60.0));
                 _eyesightStatusLabel.Text = $"{_data.EyesightIntervalMinutes}分ごとに{_data.EyesightBreakSeconds}秒休憩（次のお知らせまで約 {minsLeft} 分）";
-                _eyesightButtonLabel.Text = $"{_data.EyesightBreakSeconds}秒の目の休憩を始める";
+                _eyesightButton.Text = $"{_data.EyesightBreakSeconds}秒の目の休憩を始める";
                 _trayEyesightItem.Text = $"{_data.EyesightBreakSeconds}秒の目の休憩を始める";
             }
 
